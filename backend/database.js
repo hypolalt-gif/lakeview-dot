@@ -360,6 +360,17 @@ db.exec(`
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
   );
 
+  CREATE TABLE IF NOT EXISTS shifts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    discord_id TEXT NOT NULL,
+    shift_type TEXT NOT NULL,
+    start_time TEXT NOT NULL,
+    end_time TEXT,
+    status TEXT DEFAULT 'active',
+    break_start_time TEXT,
+    total_break_seconds INTEGER DEFAULT 0
+  );
+
   CREATE INDEX IF NOT EXISTS idx_employees_discord ON employees(discord_id);
   CREATE INDEX IF NOT EXISTS idx_employees_status ON employees(status);
   CREATE INDEX IF NOT EXISTS idx_attendance_employee ON attendance_sessions(employee_id);
@@ -367,6 +378,7 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_logs(actor_id);
   CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at);
   CREATE INDEX IF NOT EXISTS idx_notifications_employee ON notifications(employee_id);
+  CREATE INDEX IF NOT EXISTS idx_shifts_discord ON shifts(discord_id);
 `);
 
 const defaultSettings = [
