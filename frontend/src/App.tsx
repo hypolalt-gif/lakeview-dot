@@ -15,7 +15,7 @@ export default function App() {
   const [successMsg, setSuccessMsg] = useState('');
 
   // 👇 PUT YOUR DISCORD INVITE LINK HERE 👇
-  const DISCORD_INVITE_LINK = "YOUR_DISCORD_INVITE_LINK_HERE";
+  const DISCORD_INVITE_LINK = "https://discord.gg/N8sB6XTXxC";
 
   useEffect(() => {
     const fetchData = () => {
