@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import axios from 'axios';
-import { ArrowRight, Shield, X, CheckCircle2, MapPin, Calendar, Users, FileText, Star } from 'lucide-react';
+import { ArrowRight, Shield, X, CheckCircle2, MapPin, Calendar, Users, Star } from 'lucide-react';
 
 export default function App() {
   const [currentPage, setCurrentPage] = useState<'home' | 'divisions' | 'about' | 'roadwork' | 'recruitment'>('home');
