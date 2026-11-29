@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import axios from 'axios';
-import { ArrowRight, Shield, X, CheckCircle2, MapPin, Calendar, Users, Star, LogOut, Clock } from 'lucide-react';
+import { ArrowRight, Shield, X, CheckCircle2, LogOut, Clock } from 'lucide-react';
 
 export default function App() {
   const [currentPage, setCurrentPage] = useState<'home' | 'divisions' | 'about' | 'roadwork' | 'recruitment' | 'dashboard'>('home');
@@ -27,7 +27,6 @@ export default function App() {
   // ⚠️ REPLACE THIS WITH YOUR ACTUAL CLIENT ID FROM DISCORD DEVELOPER PORTAL
   const CLIENT_ID = "1569636166414766182"; 
   
-  // Hardcoded to your live Vercel site
   const REDIRECT_URI = "https://lakeview-dot-sage.vercel.app/";
   const DISCORD_LOGIN_URL = `https://discord.com/api/oauth2/authorize?client_id=${CLIENT_ID}&redirect_uri=${encodeURIComponent(REDIRECT_URI)}&response_type=code&scope=identify`;
 
@@ -57,7 +56,7 @@ export default function App() {
           setCurrentPage('dashboard');
           window.history.replaceState({}, document.title, "/"); 
         })
-        .catch(err => {
+        .catch(() => {
           alert('Login failed. Please try again.');
         })
         .finally(() => setIsLoggingIn(false));
