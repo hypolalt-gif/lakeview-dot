@@ -15,13 +15,15 @@ const authRoutes = require('./routes/auth');
 const announcementRoutes = require('./routes/announcements');
 const roleRoutes = require('./routes/roles');
 const complaintRoutes = require('./routes/complaints');
-const roadworkRoutes = require('./routes/roadwork'); // NEW
+const roadworkRoutes = require('./routes/roadwork');
+const shiftRoutes = require('./routes/shifts'); // <--- THIS WAS MISSING
 
 app.use('/api/auth', authRoutes);
 app.use('/api/announcements', announcementRoutes);
 app.use('/api/roles', roleRoutes);
 app.use('/api/complaints', complaintRoutes);
-app.use('/api/roadwork', roadworkRoutes); // NEW
+app.use('/api/roadwork', roadworkRoutes);
+app.use('/api/shifts', shiftRoutes); // <--- AND THIS
 
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok' });

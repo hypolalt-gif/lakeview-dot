@@ -86,7 +86,7 @@ function formatDuration(seconds) {
   return str.join(', ');
 }
 
-// --- INTERACTION HANDLER ---
+// --- INTERACTION HANDLER (Slash Commands & Buttons) ---
 client.on('interactionCreate', async interaction => {
   if (!interaction.isChatInputCommand() && !interaction.isButton() && !interaction.isStringSelectMenu()) return;
 
@@ -110,7 +110,6 @@ client.on('interactionCreate', async interaction => {
       
       if (!isManagement) return interaction.editReply('❌ You do not have permission to use this.');
 
-      // Default to On Duty for admin view
       await renderShiftPanel(interaction, targetUser.id, 'On Duty', targetUser.username);
     }
 
@@ -140,15 +139,18 @@ client.on('interactionCreate', async interaction => {
 
   // ─── BUTTONS ───
   if (interaction.isButton()) {
-    const [action, targetId, shiftType] = interaction.customId.split('_');
+    const parts = interaction.customId.split('|');
     
-    if (action === 'shift') {
-      // Only allow the person who opened it (or admin) to click
+    // Format: shift|action|targetId|shiftType
+    if (parts[0] === 'shift') {
+      const action = parts[1];
+      const targetId = parts[2];
+      const shiftType = parts[3];
+      
       if (interaction.user.id !== targetId && !interaction.member.roles.cache.has(process.env.ROLE_MANAGEMENT)) {
         return interaction.reply({ content: '❌ This is not your shift panel.', ephemeral: true });
       }
 
-      // Add On Duty role logic
       try {
         const member = await interaction.guild.members.fetch(targetId);
         if (action === 'start' || action === 'resume') await member.roles.add(process.env.ROLE_ON_DUTY).catch(()=>{});
@@ -157,6 +159,41 @@ client.on('interactionCreate', async interaction => {
 
       await axios.post(`${API_URL}/api/shifts/action`, { discordId: targetId, shiftType, action }).catch(()=>{});
       await renderShiftPanel(interaction, targetId, shiftType, null, true);
+    }
+
+    // OOS Report Buttons
+    if (interaction.customId.startsWith('claim_')) {
+      const originalEmbed = interaction.message.embeds[0];
+      const claimedEmbed = EmbedBuilder.from(originalEmbed)
+        .setAuthor({ name: 'Report Claimed - Success', iconURL: originalEmbed.author?.iconURL })
+        .setDescription(originalEmbed.description + `\n\n**This report was claimed by ${interaction.user} at <t:${Math.floor(Date.now() / 1000)}:R>.**`);
+
+      const actionRow = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`validate_${interaction.customId.split('_')[1]}`).setLabel('Validate').setStyle(ButtonStyle.Success),
+        new ButtonBuilder().setCustomId(`invalidate_${interaction.customId.split('_')[1]}`).setLabel('Invalidate').setStyle(ButtonStyle.Danger)
+      );
+
+      await interaction.update({ embeds: [claimedEmbed], components: [actionRow] });
+    }
+
+    if (interaction.customId.startsWith('validate_')) {
+      const originalEmbed = interaction.message.embeds[0];
+      const validatedEmbed = EmbedBuilder.from(originalEmbed)
+        .setColor(0x00FF00)
+        .setDescription(originalEmbed.description + `\n\n✅ **Report validated by ${interaction.user} at <t:${Math.floor(Date.now() / 1000)}:R>.**`);
+
+      await interaction.update({ embeds: [validatedEmbed], components: [] });
+      await interaction.channel.send(`Report validated by ${interaction.user}.`);
+    }
+
+    if (interaction.customId.startsWith('invalidate_')) {
+      const originalEmbed = interaction.message.embeds[0];
+      const invalidatedEmbed = EmbedBuilder.from(originalEmbed)
+        .setColor(0xFF0000)
+        .setDescription(originalEmbed.description + `\n\n❌ **Report invalidated by ${interaction.user} at <t:${Math.floor(Date.now() / 1000)}:R>.**`);
+
+      await interaction.update({ embeds: [invalidatedEmbed], components: [] });
+      await interaction.channel.send(`Report invalidated by ${interaction.user}.`);
     }
   }
 });
@@ -171,24 +208,22 @@ async function renderShiftPanel(interaction, targetId, shiftType, targetName = n
       .setTitle(targetName ? `Shift Management: @${targetName}` : 'Shift Management')
       .setColor(0x2f3136);
 
-    // Top Section: All Time
     embed.addFields({
       name: '📋 All Time Information',
       value: `**Shift Count:** ${data.shiftCount}\n**Total Duration:** ${formatDuration(data.totalSeconds)}\n**Average Duration:** ${formatDuration(data.averageSeconds)}`,
       inline: false
     });
 
-    // Middle Section: Current/Last Shift
     let statusField = '';
     if (data.currentShift) {
       const cs = data.currentShift;
       const startTimestamp = Math.floor(new Date(cs.start_time + 'Z').getTime() / 1000);
       
       if (cs.status === 'active') {
-        embed.setColor(0x2ECC71); // Green
+        embed.setColor(0x2ECC71);
         statusField = `**Status:** 🟢 On Shift\n**Started:** <t:${startTimestamp}:R>\n**Shift Type:** ${shiftType}`;
       } else if (cs.status === 'paused') {
-        embed.setColor(0xF1C40F); // Yellow
+        embed.setColor(0xF1C40F);
         const breakTs = Math.floor(new Date(cs.break_start_time + 'Z').getTime() / 1000);
         statusField = `**Status:** 🟡 On Break\n**Started:** <t:${startTimestamp}:R>\n**Break Started:** <t:${breakTs}:R>\n**Shift Type:** ${shiftType}`;
       }
@@ -198,27 +233,25 @@ async function renderShiftPanel(interaction, targetId, shiftType, targetName = n
     
     embed.addFields({ name: '⏱️ Current Shift', value: statusField, inline: false });
 
-    // Buttons
     const row = new ActionRowBuilder();
     if (!data.currentShift) {
-      row.addComponents(new ButtonBuilder().setCustomId(`shift_start_${targetId}_${shiftType}`).setLabel('Start').setStyle(ButtonStyle.Success).setEmoji('⏱️'));
+      row.addComponents(new ButtonBuilder().setCustomId(`shift|start|${targetId}|${shiftType}`).setLabel('Start').setStyle(ButtonStyle.Success).setEmoji('⏱️'));
     } else if (data.currentShift.status === 'active') {
       row.addComponents(
-        new ButtonBuilder().setCustomId(`shift_pause_${targetId}_${shiftType}`).setLabel('Pause').setStyle(ButtonStyle.Primary).setEmoji('⏸️'),
-        new ButtonBuilder().setCustomId(`shift_end_${targetId}_${shiftType}`).setLabel('End').setStyle(ButtonStyle.Danger).setEmoji('⏹️')
+        new ButtonBuilder().setCustomId(`shift|pause|${targetId}|${shiftType}`).setLabel('Pause').setStyle(ButtonStyle.Primary).setEmoji('⏸️'),
+        new ButtonBuilder().setCustomId(`shift|end|${targetId}|${shiftType}`).setLabel('End').setStyle(ButtonStyle.Danger).setEmoji('⏹️')
       );
     } else if (data.currentShift.status === 'paused') {
       row.addComponents(
-        new ButtonBuilder().setCustomId(`shift_resume_${targetId}_${shiftType}`).setLabel('Resume').setStyle(ButtonStyle.Primary).setEmoji('▶️'),
-        new ButtonBuilder().setCustomId(`shift_end_${targetId}_${shiftType}`).setLabel('End').setStyle(ButtonStyle.Danger).setEmoji('⏹️')
+        new ButtonBuilder().setCustomId(`shift|resume|${targetId}|${shiftType}`).setLabel('Resume').setStyle(ButtonStyle.Primary).setEmoji('▶️'),
+        new ButtonBuilder().setCustomId(`shift|end|${targetId}|${shiftType}`).setLabel('End').setStyle(ButtonStyle.Danger).setEmoji('⏹️')
       );
     }
 
-    // Dropdown for Admins
     const components = [row];
     if (targetName && interaction.member.roles.cache.has(process.env.ROLE_MANAGEMENT)) {
       const select = new StringSelectMenuBuilder()
-        .setCustomId(`shift_adminactions_${targetId}_${shiftType}`)
+        .setCustomId(`shift|adminactions|${targetId}|${shiftType}`)
         .setPlaceholder('Shift Actions')
         .addOptions([
           { label: 'View Shift List', description: 'View all shifts for this user', value: 'view' },
@@ -241,9 +274,11 @@ async function renderShiftPanel(interaction, targetId, shiftType, targetName = n
   }
 }
 
-// Keep OOS Report logic and Announcement Sync below...
+// --- TEXT COMMANDS (.divisions, .infotraining, Announcements) ---
 client.on('messageCreate', async message => {
   if (message.author.bot) return;
+
+  // Sync Announcements
   if (message.channel.id === '1478142273169526864') {
     try {
       const lines = message.content.split('\n');
@@ -251,6 +286,40 @@ client.on('messageCreate', async message => {
       const content = lines.length > 1 ? lines.slice(1).join('\n') : message.content;
       await axios.post(`${API_URL}/api/announcements/sync`, { title: title, content: content, discord_message_id: message.id, author_name: message.author.username });
     } catch (err) {}
+  }
+
+  // .divisions
+  if (message.content === '.divisions') {
+    const isManagement = message.member.roles.cache.has(process.env.ROLE_MANAGEMENT);
+    const isExecutive = message.member.roles.cache.has(process.env.ROLE_EXECUTIVE);
+    if (!isManagement && !isExecutive) return message.reply('❌ You do not have permission to use this command.');
+    await message.delete().catch(() => {});
+    const embed = new EmbedBuilder()
+      .setTitle('🏛️ Department Divisions')
+      .setDescription('Are you looking to join a specialized division?\n\nPlease make sure to submit your application in the divisional information channel: <#1513093641130868826>')
+      .setColor(0x3498db)
+      .setFooter({ text: 'Lakeview City Roleplay — Department of Transportation' });
+    await message.channel.send({ embeds: [embed] });
+  }
+
+  // .infotraining
+  if (message.content === '.infotraining') {
+    const allowedRoles = [process.env.ROLE_SENIOR_OPERATOR, process.env.ROLE_SPECIALIST, process.env.ROLE_CREW, process.env.ROLE_FIELD, process.env.ROLE_MANAGEMENT, process.env.ROLE_EXECUTIVE];
+    const hasPermission = allowedRoles.some(roleId => message.member.roles.cache.has(roleId));
+    if (!hasPermission) return message.reply('❌ Only Senior Operators and above can use this command.');
+    await message.delete().catch(() => {});
+    const trainingEmbed = new EmbedBuilder()
+      .setTitle('🎓 Path to Junior Operator')
+      .setDescription('Interested in joining the Department of Transportation? Follow the steps below to begin your journey.')
+      .setColor(0x2ecc71)
+      .addFields(
+        { name: '**1️⃣ Take the Cadet Quiz**', value: 'Pass the quiz in <#1477789346869543195> to become a Cadet.\n*Note: All answers can be found in the department handbook.*' },
+        { name: '**2️⃣ Attend Orientation**', value: 'Attend and pass an orientation hosted in <#1527827500871454822>.', inline: false },
+        { name: '**3️⃣ Request Group Access**', value: 'Once you have passed your quiz and orientation, request access in <#1514729309649113158>.', inline: false },
+        { name: '**4️⃣ Complete Ride-Along**', value: 'Finish your required ride-along in <#1485514823818153994>. Upon successful completion, you will be promoted to Junior Operator.', inline: false }
+      )
+      .setFooter({ text: 'Lakeview City Roleplay — Department of Transportation' });
+    await message.channel.send({ embeds: [trainingEmbed] });
   }
 });
 

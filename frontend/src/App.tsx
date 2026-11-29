@@ -1,45 +1,102 @@
 import { useState, useEffect } from 'react';
 import axios from 'axios';
-import { ArrowRight, Shield, X, CheckCircle2, MapPin, Calendar, Users, Star } from 'lucide-react';
+import { ArrowRight, Shield, X, CheckCircle2, MapPin, Calendar, Users, Star, LogOut, Clock } from 'lucide-react';
 
 export default function App() {
-  const [currentPage, setCurrentPage] = useState<'home' | 'divisions' | 'about' | 'roadwork' | 'recruitment'>('home');
+  const [currentPage, setCurrentPage] = useState<'home' | 'divisions' | 'about' | 'roadwork' | 'recruitment' | 'dashboard'>('home');
 
+  // Data State
   const [announcements, setAnnouncements] = useState<any[]>([]);
   const [roleCounts, setRoleCounts] = useState<Record<string, number>>({});
   const [roadworks, setRoadworks] = useState<any[]>([]);
   
+  // Auth State
+  const [user, setUser] = useState<any>(null);
+  const [employee, setEmployee] = useState<any>(null);
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+
+  // Complaint Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [formData, setFormData] = useState({ name: '', category: 'Employee Misconduct', subject: '', description: '' });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
 
-  // 👇 PUT YOUR DISCORD INVITE LINK HERE 👇
   const DISCORD_INVITE_LINK = "https://discord.gg/N8sB6XTXxC";
+  const API_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3001';
+  
+  // ⚠️ REPLACE THIS WITH YOUR ACTUAL CLIENT ID FROM DISCORD DEVELOPER PORTAL
+  const CLIENT_ID = "1569636166414766182"; 
+  
+  // Hardcoded to your live Vercel site
+  const REDIRECT_URI = "https://lakeview-dot-sage.vercel.app/";
+  const DISCORD_LOGIN_URL = `https://discord.com/api/oauth2/authorize?client_id=${CLIENT_ID}&redirect_uri=${encodeURIComponent(REDIRECT_URI)}&response_type=code&scope=identify`;
 
   useEffect(() => {
-    const fetchData = () => {
-      axios.get('http://localhost:3001/api/announcements')
-        .then(res => setAnnouncements(res.data))
-        .catch(err => console.error("Failed to load announcements", err));
-
-      axios.get('http://localhost:3001/api/roles')
+    // 1. Check for existing login session
+    const savedToken = localStorage.getItem('token');
+    if (savedToken) {
+      axios.get(`${API_URL}/api/auth/me`, { headers: { Authorization: `Bearer ${savedToken}` } })
         .then(res => {
-          const counts: Record<string, number> = {};
-          res.data.forEach((item: any) => { counts[item.role_name] = item.count; });
-          setRoleCounts(counts);
+          setUser(res.data.user);
+          setEmployee(res.data.employee);
+          setCurrentPage('dashboard');
         })
-        .catch(err => console.error("Failed to load role counts", err));
+        .catch(() => localStorage.removeItem('token'));
+    }
 
-      axios.get('http://localhost:3001/api/roadwork/public')
-        .then(res => setRoadworks(res.data))
-        .catch(err => console.error("Failed to load roadwork", err));
+    // 2. Handle Discord OAuth Callback
+    const urlParams = new URLSearchParams(window.location.search);
+    const code = urlParams.get('code');
+    if (code && !savedToken) {
+      setIsLoggingIn(true);
+      axios.post(`${API_URL}/api/auth/discord-callback`, { code })
+        .then(res => {
+          localStorage.setItem('token', res.data.token);
+          setUser(res.data.user);
+          setEmployee(res.data.employee);
+          setCurrentPage('dashboard');
+          window.history.replaceState({}, document.title, "/"); 
+        })
+        .catch(err => {
+          alert('Login failed. Please try again.');
+        })
+        .finally(() => setIsLoggingIn(false));
+    }
+
+    // 3. Fetch public data
+    const fetchData = () => {
+      axios.get(`${API_URL}/api/announcements`).then(res => setAnnouncements(res.data)).catch(() => {});
+      axios.get(`${API_URL}/api/roles`).then(res => {
+        const counts: Record<string, number> = {};
+        res.data.forEach((item: any) => { counts[item.role_name] = item.count; });
+        setRoleCounts(counts);
+      }).catch(() => {});
+      axios.get(`${API_URL}/api/roadwork/public`).then(res => setRoadworks(res.data)).catch(() => {});
     };
-
     fetchData();
     const interval = setInterval(fetchData, 5 * 60 * 1000);
     return () => clearInterval(interval);
-  }, []);
+  }, [API_URL]);
+
+  const handleLogout = () => {
+    localStorage.removeItem('token');
+    setUser(null);
+    setEmployee(null);
+    setCurrentPage('home');
+  };
+
+  const handleComplaintSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSubmitting(true);
+    try {
+      const res = await axios.post(`${API_URL}/api/complaints`, formData);
+      setSuccessMsg(`Complaint submitted successfully. Case ID: ${res.data.complaintId}`);
+      setFormData({ name: '', category: 'Employee Misconduct', subject: '', description: '' });
+    } catch (err) {
+      alert('Failed to submit complaint.');
+    }
+    setIsSubmitting(false);
+  };
 
   const formatDate = (dateString: string) => {
     const date = new Date(dateString + 'Z');
@@ -48,18 +105,7 @@ export default function App() {
 
   const getCount = (roleName: string) => roleCounts[roleName] !== undefined ? roleCounts[roleName] : '-';
 
-  const handleComplaintSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setIsSubmitting(true);
-    try {
-      const res = await axios.post('http://localhost:3001/api/complaints', formData);
-      setSuccessMsg(`Complaint submitted successfully. Case ID: ${res.data.complaintId}`);
-      setFormData({ name: '', category: 'Employee Misconduct', subject: '', description: '' });
-    } catch (err) {
-      alert('Failed to submit complaint. Please try again.');
-    }
-    setIsSubmitting(false);
-  };
+  // --- PAGES ---
 
   const HomePage = () => (
     <>
@@ -167,101 +213,89 @@ export default function App() {
     </>
   );
 
+  const DashboardPage = () => (
+    <section className="bg-slate-100 min-h-screen py-12">
+      <div className="max-w-7xl mx-auto px-6">
+        
+        <div className="mb-8 flex justify-between items-end">
+          <div>
+            <h1 className="text-3xl font-black text-slate-900 tracking-tight">Welcome back, {employee?.display_name || user?.discord_username}</h1>
+            <p className="text-slate-500">Employee Dashboard Overview</p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          
+          <div className="bg-slate-900 rounded-xl shadow-lg p-6 text-white border-t-4 border-orange-500 col-span-1 md:col-span-1">
+            <div className="flex items-center gap-4 mb-6">
+              <div className="w-16 h-16 bg-orange-500 rounded-full flex items-center justify-center text-2xl font-black">
+                {employee?.display_name ? employee.display_name[0] : 'U'}
+              </div>
+              <div>
+                <h2 className="text-xl font-bold">{employee?.display_name || 'Unknown'}</h2>
+                <p className="text-orange-400 text-sm font-semibold">{employee?.rank || 'No Rank'}</p>
+              </div>
+            </div>
+            <div className="space-y-3 text-sm">
+              <div className="flex justify-between border-b border-slate-700 pb-2">
+                <span className="text-slate-400">Employee ID</span>
+                <span className="font-mono">{employee?.employee_id || 'N/A'}</span>
+              </div>
+              <div className="flex justify-between border-b border-slate-700 pb-2">
+                <span className="text-slate-400">Division</span>
+                <span>{employee?.division || 'N/A'}</span>
+              </div>
+              <div className="flex justify-between pb-2">
+                <span className="text-slate-400">Duty Status</span>
+                <span className={employee?.is_on_duty ? 'text-green-400 font-bold' : 'text-slate-300'}>
+                  {employee?.is_on_duty ? '🟢 On Duty' : '⚪ Off Duty'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="col-span-1 md:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-6">
+            <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+              <div className="w-10 h-10 bg-blue-50 text-blue-600 rounded-lg flex items-center justify-center mb-4"><Clock size={20}/></div>
+              <p className="text-sm text-slate-500 font-bold uppercase tracking-wider">Total Hours</p>
+              <p className="text-3xl font-black text-slate-900 mt-1">{(employee?.total_hours || 0).toFixed(1)}</p>
+            </div>
+            <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+              <div className="w-10 h-10 bg-green-50 text-green-600 rounded-lg flex items-center justify-center mb-4"><CheckCircle2 size={20}/></div>
+              <p className="text-sm text-slate-500 font-bold uppercase tracking-wider">Weekly Hours</p>
+              <p className="text-3xl font-black text-slate-900 mt-1">{(employee?.weekly_hours || 0).toFixed(1)}</p>
+            </div>
+            <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200 sm:col-span-2">
+              <h3 className="font-bold text-slate-800 border-b pb-2 mb-4">Quick Links</h3>
+              <div className="flex gap-4">
+                <button className="text-sm font-bold text-orange-600 hover:underline">View Attendance Log</button>
+                <button className="text-sm font-bold text-orange-600 hover:underline">Request LOA</button>
+                <button className="text-sm font-bold text-orange-600 hover:underline">Submit Roadwork</button>
+              </div>
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </section>
+  );
+
   const DivisionsPage = () => (
     <section className="bg-slate-50 min-h-screen py-16">
       <div className="max-w-7xl mx-auto px-6">
-        
         <div className="mb-12 text-center">
           <h1 className="text-4xl font-black text-slate-900 mb-4 tracking-tight uppercase">Divisional Information</h1>
-          <p className="text-slate-600 max-w-3xl mx-auto text-lg leading-relaxed">
-            The Department of Transportation has many divisions. All of these divisions make up the Department of Transportation and allow us to work properly every single day. You can view the current divisions below.
-          </p>
+          <p className="text-slate-600 max-w-3xl mx-auto text-lg leading-relaxed">The Department of Transportation has many divisions. All of these divisions make up the Department of Transportation and allow us to work properly every single day.</p>
         </div>
-
         <div className="grid md:grid-cols-2 gap-8 mb-16">
-          
-          <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200 border-t-4 border-t-orange-500">
-            <div className="flex items-center gap-4 mb-4">
-              <img src="/ftb.png" alt="FTB Logo" className="h-14 w-14 object-contain" />
-              <h3 className="text-xl font-bold text-slate-900">Field Training Bureau</h3>
-            </div>
-            <p className="text-sm text-slate-600 mb-4 leading-relaxed">
-              The Field Training Bureau focuses on training new members, such as Probationary Operators or Cadets. Their mission is to make sure the Department of Transportation has well-trained operators.
-            </p>
-            <div className="text-xs font-semibold text-slate-500 bg-slate-100 p-2 rounded">
-              Ran by @S | FTD | qeann_11
-            </div>
-          </div>
-
-          <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200 border-t-4 border-t-orange-500">
-            <div className="flex items-center gap-4 mb-4">
-              <img src="/hod.png" alt="HOD Logo" className="h-14 w-14 object-contain" />
-              <h3 className="text-xl font-bold text-slate-900">Heavy Operations Division</h3>
-            </div>
-            <p className="text-sm text-slate-600 mb-4 leading-relaxed">
-              The Heavy Operations division focuses on complex operations involving heavy machinery. They manage tasks such as lifting a vehicle out of water, including rivers and lakes. Their mission is to operate heavy machinery with care and safety.
-            </p>
-            <div className="text-xs font-semibold text-slate-500 bg-slate-100 p-2 rounded">
-              Ran by @CS | HOD | Alienbrown15 | 227
-            </div>
-          </div>
-
-          <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200 border-t-4 border-t-orange-500">
-            <div className="flex items-center gap-4 mb-4">
-              <img src="/oos.png" alt="OOS Logo" className="h-14 w-14 object-contain" />
-              <h3 className="text-xl font-bold text-slate-900">Office of Operator Standards</h3>
-            </div>
-            <p className="text-sm text-slate-600 mb-4 leading-relaxed">
-              The Office of Operator Standards focuses on managing complaints made by civilians or by members of the Department of Transportation. Their mission is to handle every report with care and responsibility.
-            </p>
-            <div className="text-xs font-semibold text-slate-500 bg-slate-100 p-2 rounded">
-              Led by @COO | lkmn_155 | 120
-            </div>
-          </div>
-
-          <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200 border-t-4 border-t-orange-500">
-            <div className="flex items-center gap-4 mb-4">
-              <img src="/cod.png" alt="COD Logo" className="h-14 w-14 object-contain" />
-              <h3 className="text-xl font-bold text-slate-900">Construction Operations Division</h3>
-            </div>
-            <p className="text-sm text-slate-600 mb-4 leading-relaxed">
-              The Construction Operations Division focuses on keeping the roads maintained and up to safety standards. They are tasked with creating new roads, repairing roads, and working on projects for the city.
-            </p>
-            <div className="text-xs font-semibold text-slate-500 bg-slate-100 p-2 rounded">
-              Led by @CS | FTS | COD | blackispanda
-            </div>
-          </div>
-
-          <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200 border-t-4 border-t-orange-500">
-            <div className="flex items-center gap-4 mb-4">
-              <img src="/dot.png" alt="DOT Comms Logo" className="h-14 w-14 object-contain" />
-              <h3 className="text-xl font-bold text-slate-900">DOT Communications Center</h3>
-            </div>
-            <p className="text-sm text-slate-600 mb-4 leading-relaxed">
-              The DOT Communications Center is always looking for new members. As a certified and fully trained member, you are expected to dispatch for DOT using advanced tools that ECC provided. This is a partnership with the Emergency Communications Center. In order to join, you must meet all requirements below.
-            </p>
-          </div>
-
-          <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200 border-t-4 border-t-orange-500">
-            <div className="flex items-center gap-4 mb-4">
-              <img src="/ccd.png" alt="CCD Logo" className="h-14 w-14 object-contain" />
-              <h3 className="text-xl font-bold text-slate-900">Community Coordination Division</h3>
-            </div>
-            <p className="text-sm text-slate-600 mb-4 leading-relaxed">
-              The Community Coordination Division is a highly specialized division in LKDOT providing the department with mass shifts, newsletters, important news, and more! To apply, review requirements below!
-            </p>
-            <div className="text-xs font-semibold text-slate-500 bg-slate-100 p-2 rounded">
-              Led by @Addie (Add2022_2)
-            </div>
-          </div>
+          <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200 border-t-4 border-t-orange-500"><div className="flex items-center gap-4 mb-4"><img src="/ftb.png" alt="FTB Logo" className="h-14 w-14 object-contain" /><h3 className="text-xl font-bold text-slate-900">Field Training Bureau</h3></div><p className="text-sm text-slate-600 mb-4 leading-relaxed">The Field Training Bureau focuses on training new members, such as Probationary Operators or Cadets.</p><div className="text-xs font-semibold text-slate-500 bg-slate-100 p-2 rounded">Ran by @S | FTD | qeann_11</div></div>
+          <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200 border-t-4 border-t-orange-500"><div className="flex items-center gap-4 mb-4"><img src="/hod.png" alt="HOD Logo" className="h-14 w-14 object-contain" /><h3 className="text-xl font-bold text-slate-900">Heavy Operations Division</h3></div><p className="text-sm text-slate-600 mb-4 leading-relaxed">The Heavy Operations division focuses on complex operations involving heavy machinery.</p><div className="text-xs font-semibold text-slate-500 bg-slate-100 p-2 rounded">Ran by @CS | HOD | Alienbrown15 | 227</div></div>
+          <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200 border-t-4 border-t-orange-500"><div className="flex items-center gap-4 mb-4"><img src="/oos.png" alt="OOS Logo" className="h-14 w-14 object-contain" /><h3 className="text-xl font-bold text-slate-900">Office of Operator Standards</h3></div><p className="text-sm text-slate-600 mb-4 leading-relaxed">The Office of Operator Standards focuses on managing complaints made by civilians or by members of the Department.</p><div className="text-xs font-semibold text-slate-500 bg-slate-100 p-2 rounded">Led by @COO | lkmn_155 | 120</div></div>
+          <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200 border-t-4 border-t-orange-500"><div className="flex items-center gap-4 mb-4"><img src="/cod.png" alt="COD Logo" className="h-14 w-14 object-contain" /><h3 className="text-xl font-bold text-slate-900">Construction Operations Division</h3></div><p className="text-sm text-slate-600 mb-4 leading-relaxed">The Construction Operations Division focuses on keeping the roads maintained and up to safety standards.</p><div className="text-xs font-semibold text-slate-500 bg-slate-100 p-2 rounded">Led by @CS | FTS | COD | blackispanda</div></div>
+          <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200 border-t-4 border-t-orange-500"><div className="flex items-center gap-4 mb-4"><img src="/dot.png" alt="DOT Comms Logo" className="h-14 w-14 object-contain" /><h3 className="text-xl font-bold text-slate-900">DOT Communications Center</h3></div><p className="text-sm text-slate-600 mb-4 leading-relaxed">The DOT Communications Center is always looking for new members. This is a partnership with the Emergency Communications Center.</p></div>
+          <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200 border-t-4 border-t-orange-500"><div className="flex items-center gap-4 mb-4"><img src="/ccd.png" alt="CCD Logo" className="h-14 w-14 object-contain" /><h3 className="text-xl font-bold text-slate-900">Community Coordination Division</h3></div><p className="text-sm text-slate-600 mb-4 leading-relaxed">The Community Coordination Division is a highly specialized division in LKDOT providing mass shifts, newsletters, and important news!</p><div className="text-xs font-semibold text-slate-500 bg-slate-100 p-2 rounded">Led by @Addie (Add2022_2)</div></div>
         </div>
-
-        <div className="bg-slate-900 text-white p-6 rounded-lg shadow-md border-l-4 border-orange-500 text-center">
-          <p className="text-sm font-medium">
-            Divisional oversight is <strong className="text-orange-400">Maxx</strong>. He coordinates divisions, ensures announcements are approved, and helps pick the divisional command board.
-          </p>
-        </div>
-
+        <div className="bg-slate-900 text-white p-6 rounded-lg shadow-md border-l-4 border-orange-500 text-center"><p className="text-sm font-medium">Divisional oversight is <strong className="text-orange-400">Maxx</strong>. He coordinates divisions, ensures announcements are approved, and helps pick the divisional command board.</p></div>
       </div>
     </section>
   );
@@ -269,94 +303,10 @@ export default function App() {
   const AboutPage = () => (
     <section className="bg-slate-50 min-h-screen py-16">
       <div className="max-w-4xl mx-auto px-6">
-        
-        <div className="text-center mb-12">
-          <h1 className="text-4xl font-black text-slate-900 mb-4 tracking-tight uppercase">About the Department</h1>
-          <p className="text-lg text-slate-600">Serving the citizens of Lakeview City.</p>
-        </div>
-
-        <div className="bg-white p-8 rounded-lg shadow-sm border border-slate-200 border-l-4 border-l-orange-500 mb-10">
-          <h2 className="text-sm font-bold text-orange-600 uppercase tracking-widest mb-3">Message from the Director</h2>
-          <p className="text-slate-700 leading-relaxed italic">
-            "Greetings! Welcome to LKDOT, I am hypol17, the director, and I am very excited for the future of the department! We have many new things coming!"
-          </p>
-        </div>
-
-        <div className="bg-white p-8 rounded-lg shadow-sm border border-slate-200 mb-10">
-          <h2 className="text-xl font-bold text-slate-900 mb-4">Our Mission</h2>
-          <p className="text-slate-600 leading-relaxed mb-4">
-            The Department of Transportation is a department responsible for managing and maintaining transportation systems. Our personnel handle duties such as traffic control, road maintenance, and vehicle towing when applicable.
-          </p>
-          <p className="text-slate-600 leading-relaxed">
-            We respond to roadway incidents, assist other emergency services, and manage construction or road closure operations across the city.
-          </p>
-          <div className="mt-6 pt-4 border-t border-slate-100 text-sm font-semibold text-slate-500">
-            Established in 2026.
-          </div>
-        </div>
-
-        <div className="bg-white p-8 rounded-lg shadow-sm border border-slate-200 mb-10">
-          <h2 className="text-xl font-bold text-slate-900 mb-6">Code of Conduct</h2>
-          
-          <div className="space-y-6">
-            <div>
-              <h3 className="font-bold text-slate-800 mb-2">Representation</h3>
-              <p className="text-slate-600 text-sm leading-relaxed">
-                All operators within the Department are expected to wear appropriate uniforms and accessories. Personnel are expected to follow all department policies and utilize proper Spelling, Punctuation, and Grammar (SPaG) when representing the Department.
-              </p>
-            </div>
-            <div>
-              <h3 className="font-bold text-slate-800 mb-2">Communications</h3>
-              <p className="text-slate-600 text-sm leading-relaxed">
-                Department personnel should not interrupt others unless their peers are at risk. Operators are expected to be respectful and subordinate towards members of the supervisory board. Personnel are expected to proactively inform others of issues they observe.
-              </p>
-            </div>
-            <div>
-              <h3 className="font-bold text-slate-800 mb-2">Chain of Command</h3>
-              <p className="text-slate-600 text-sm leading-relaxed">
-                All department personnel are expected to follow the department chain of command. The misuse or abuse of permissions is strictly prohibited. All operators are expected to listen to instructions from higher-ranking members of the department.
-              </p>
-            </div>
-          </div>
-
-          <div className="mt-6 bg-slate-50 p-4 border border-slate-200 rounded-md flex items-start gap-3">
-            <Shield size={20} className="text-orange-600 shrink-0 mt-0.5" />
-            <p className="text-sm text-slate-700">
-              To report any member of our department, please use the <strong>/operator-report</strong> command in our Discord server or submit a complaint through the website.
-            </p>
-          </div>
-        </div>
-
-        <div className="bg-slate-900 text-white p-8 rounded-lg shadow-md border-t-4 border-t-orange-500">
-          <h2 className="text-xl font-bold mb-6 text-white">Application Requirements</h2>
-          <p className="text-slate-300 text-sm mb-6">Before applying, you must meet the following requirements:</p>
-          <ul className="space-y-4">
-            <li className="flex items-center gap-3">
-              <CheckCircle2 size={20} className="text-orange-400 shrink-0" />
-              <span className="text-sm">Be at least thirteen (13) years of age.</span>
-            </li>
-            <li className="flex items-center gap-3">
-              <CheckCircle2 size={20} className="text-orange-400 shrink-0" />
-              <span className="text-sm">Have a strong understanding of department guidelines and server regulations.</span>
-            </li>
-            <li className="flex items-center gap-3">
-              <CheckCircle2 size={20} className="text-orange-400 shrink-0" />
-              <span className="text-sm">Demonstrate maturity, professionalism, and consistent activity within the community.</span>
-            </li>
-          </ul>
-          
-          <div className="mt-8">
-            <a 
-              href={DISCORD_INVITE_LINK} 
-              target="_blank" 
-              rel="noopener noreferrer"
-              className="inline-block bg-orange-600 hover:bg-orange-500 text-white font-bold uppercase tracking-wide px-6 py-3 rounded-md transition shadow-sm"
-            >
-              Start Application
-            </a>
-          </div>
-        </div>
-
+        <div className="text-center mb-12"><h1 className="text-4xl font-black text-slate-900 mb-4 tracking-tight uppercase">About the Department</h1><p className="text-lg text-slate-600">Serving the citizens of Lakeview City.</p></div>
+        <div className="bg-white p-8 rounded-lg shadow-sm border border-slate-200 border-l-4 border-l-orange-500 mb-10"><h2 className="text-sm font-bold text-orange-600 uppercase tracking-widest mb-3">Message from the Director</h2><p className="text-slate-700 leading-relaxed italic">"Greetings! Welcome to LKDOT, I am hypol17, the director, and I am very excited for the future of the department! We have many new things coming!"</p></div>
+        <div className="bg-white p-8 rounded-lg shadow-sm border border-slate-200 mb-10"><h2 className="text-xl font-bold text-slate-900 mb-4">Our Mission</h2><p className="text-slate-600 leading-relaxed mb-4">The Department of Transportation is a department responsible for managing and maintaining transportation systems.</p><p className="text-slate-600 leading-relaxed">We respond to roadway incidents, assist other emergency services, and manage construction or road closure operations across the city.</p><div className="mt-6 pt-4 border-t border-slate-100 text-sm font-semibold text-slate-500">Established in 2026.</div></div>
+        <div className="bg-white p-8 rounded-lg shadow-sm border border-slate-200 mb-10"><h2 className="text-xl font-bold text-slate-900 mb-6">Code of Conduct</h2><div className="space-y-6"><div><h3 className="font-bold text-slate-800 mb-2">Representation</h3><p className="text-slate-600 text-sm leading-relaxed">All operators within the Department are expected to wear appropriate uniforms and accessories. Personnel are expected to follow all department policies and utilize proper SPaG.</p></div><div><h3 className="font-bold text-slate-800 mb-2">Communications</h3><p className="text-slate-600 text-sm leading-relaxed">Department personnel should not interrupt others unless their peers are at risk. Operators are expected to be respectful and subordinate towards members of the supervisory board.</p></div></div></div>
       </div>
     </section>
   );
@@ -364,214 +314,40 @@ export default function App() {
   const RoadworkPage = () => (
     <section className="bg-slate-50 min-h-screen py-16">
       <div className="max-w-5xl mx-auto px-6">
-        
-        <div className="mb-12">
-          <h1 className="text-4xl font-black text-slate-900 mb-4 tracking-tight uppercase">Active Roadwork & Closures</h1>
-          <p className="text-slate-600 text-lg">
-            The following construction projects and road closures are currently active or scheduled within Lakeview City. Please plan your routes accordingly.
-          </p>
-        </div>
-
+        <div className="mb-12"><h1 className="text-4xl font-black text-slate-900 mb-4 tracking-tight uppercase">Active Roadwork & Closures</h1><p className="text-slate-600 text-lg">The following construction projects and road closures are currently active or scheduled within Lakeview City.</p></div>
         {roadworks.length === 0 ? (
-          <div className="bg-white p-12 text-center rounded-lg border border-slate-200 shadow-sm">
-            <CheckCircle2 size={48} className="text-green-500 mx-auto mb-4" />
-            <h3 className="text-xl font-bold text-slate-900 mb-2">All Clear</h3>
-            <p className="text-slate-500">There are currently no active roadwork projects or closures. Drive safely!</p>
-          </div>
+          <div className="bg-white p-12 text-center rounded-lg border border-slate-200 shadow-sm"><CheckCircle2 size={48} className="text-green-500 mx-auto mb-4" /><h3 className="text-xl font-bold text-slate-900 mb-2">All Clear</h3><p className="text-slate-500">There are currently no active roadwork projects.</p></div>
         ) : (
-          <div className="space-y-4">
-            {roadworks.map((rw, index) => (
-              <div key={index} className="bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden flex flex-col md:flex-row">
-                
-                <div className={`p-6 md:w-48 flex flex-col justify-center items-center text-center border-b md:border-b-0 md:border-r border-slate-200 ${
-                  rw.status === 'In Progress' ? 'bg-orange-50' : 
-                  rw.status === 'Scheduled' ? 'bg-blue-50' : 'bg-slate-50'
-                }`}>
-                  <span className={`text-xs font-black uppercase tracking-widest mb-2 ${
-                    rw.status === 'In Progress' ? 'text-orange-600' : 
-                    rw.status === 'Scheduled' ? 'text-blue-600' : 'text-slate-600'
-                  }`}>
-                    {rw.status}
-                  </span>
-                  <div className="flex flex-col gap-1 text-xs text-slate-500 font-medium">
-                    <span className="flex items-center justify-center gap-1"><Calendar size={12}/> {rw.proposed_start}</span>
-                    <span className="text-slate-300">to</span>
-                    <span className="flex items-center justify-center gap-1"><Calendar size={12}/> {rw.proposed_end}</span>
-                  </div>
-                </div>
-
-                <div className="p-6 flex-1">
-                  <div className="flex items-start justify-between mb-2">
-                    <h3 className="text-xl font-bold text-slate-900">{rw.location}</h3>
-                    <span className="bg-slate-100 text-slate-600 text-xs font-bold px-2 py-1 rounded">{rw.work_type}</span>
-                  </div>
-                  
-                  <p className="text-sm text-slate-600 mb-4">{rw.description}</p>
-                  
-                  <div className="flex items-center gap-2 text-sm font-semibold text-orange-600 bg-orange-50 w-fit px-3 py-1 rounded-sm">
-                    <MapPin size={14} /> {rw.road_affected}
-                  </div>
-                </div>
-
-              </div>
-            ))}
-          </div>
+          <div className="space-y-4">{roadworks.map((rw, index) => (<div key={index} className="bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden flex flex-col md:flex-row"><div className={`p-6 md:w-48 flex flex-col justify-center items-center text-center border-b md:border-b-0 md:border-r border-slate-200 ${rw.status === 'In Progress' ? 'bg-orange-50' : rw.status === 'Scheduled' ? 'bg-blue-50' : 'bg-slate-50'}`}><span className={`text-xs font-black uppercase tracking-widest mb-2 ${rw.status === 'In Progress' ? 'text-orange-600' : rw.status === 'Scheduled' ? 'text-blue-600' : 'text-slate-600'}`}>{rw.status}</span></div><div className="p-6 flex-1"><div className="flex items-start justify-between mb-2"><h3 className="text-xl font-bold text-slate-900">{rw.location}</h3><span className="bg-slate-100 text-slate-600 text-xs font-bold px-2 py-1 rounded">{rw.work_type}</span></div><p className="text-sm text-slate-600 mb-4">{rw.description}</p></div></div>))}</div>
         )}
-
       </div>
     </section>
   );
 
   const RecruitmentPage = () => (
     <section className="bg-slate-50 min-h-screen">
-      
-      {/* Recruitment Hero */}
-      <div className="bg-slate-900 text-white py-20 px-6 border-b-4 border-orange-500">
-        <div className="max-w-4xl mx-auto text-center">
-          <h1 className="text-5xl font-black mb-6 tracking-tight">Join the LKDOT Team</h1>
-          <p className="text-xl text-slate-300 leading-relaxed mb-8">
-            Are you looking for a way to give back to the community? Do you want to help keep Lakeview City moving? We are actively recruiting dedicated individuals to join our ranks.
-          </p>
-          <a 
-            href={DISCORD_INVITE_LINK} 
-            target="_blank" 
-            rel="noopener noreferrer"
-            className="inline-block bg-orange-600 hover:bg-orange-500 text-white text-lg font-bold uppercase tracking-wide px-10 py-4 rounded-md transition shadow-lg shadow-orange-600/30"
-          >
-            Open Application Form
-          </a>
-        </div>
-      </div>
-
-      <div className="max-w-6xl mx-auto px-6 py-16">
-        
-        {/* Why Join */}
-        <div className="text-center mb-16">
-          <h2 className="text-3xl font-bold text-slate-900 mb-4">Why Work With Us?</h2>
-          <p className="text-slate-600 max-w-2xl mx-auto">Joining the DOT is more than just a badge. It is an opportunity to learn, lead, and make a real impact in the city.</p>
-        </div>
-
-        <div className="grid md:grid-cols-3 gap-8 mb-20">
-          <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200 text-center">
-            <div className="w-16 h-16 bg-orange-100 text-orange-600 rounded-full flex items-center justify-center mx-auto mb-4">
-              <Users size={28} />
-            </div>
-            <h3 className="text-lg font-bold text-slate-900 mb-2">Serve the Community</h3>
-            <p className="text-sm text-slate-600">Help citizens, manage traffic incidents, and keep the roads safe for everyone.</p>
-          </div>
-          <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200 text-center">
-            <div className="w-16 h-16 bg-orange-100 text-orange-600 rounded-full flex items-center justify-center mx-auto mb-4">
-              <Star size={28} />
-            </div>
-            <h3 className="text-lg font-bold text-slate-900 mb-2">Specialized Training</h3>
-            <p className="text-sm text-slate-600">Learn complex operations and gain access to specialized divisions like HOD or FTO.</p>
-          </div>
-          <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200 text-center">
-            <div className="w-16 h-16 bg-orange-100 text-orange-600 rounded-full flex items-center justify-center mx-auto mb-4">
-              <Shield size={28} />
-            </div>
-            <h3 className="text-lg font-bold text-slate-900 mb-2">Professional Growth</h3>
-            <p className="text-sm text-slate-600">Start as a Junior Operator and work your way up the chain of command to leadership.</p>
-          </div>
-        </div>
-
-        {/* Process Steps */}
-        <div className="bg-white p-8 md:p-12 rounded-xl shadow-sm border border-slate-200 mb-16">
-          <h2 className="text-2xl font-bold text-slate-900 mb-8 border-b border-slate-100 pb-4">The Recruitment Process</h2>
-          
-          <div className="space-y-8">
-            <div className="flex gap-4 items-start">
-              <div className="w-10 h-10 bg-slate-900 text-white font-bold rounded-full flex items-center justify-center shrink-0">1</div>
-              <div>
-                <h3 className="text-lg font-bold text-slate-900 mb-1">Join our Discord Server</h3>
-                <p className="text-slate-600 text-sm">Click the "Open Application Form" button above. You must be in our Discord to submit an application and communicate with command.</p>
-              </div>
-            </div>
-            <div className="flex gap-4 items-start">
-              <div className="w-10 h-10 bg-slate-900 text-white font-bold rounded-full flex items-center justify-center shrink-0">2</div>
-              <div>
-                <h3 className="text-lg font-bold text-slate-900 mb-1">Submit the Application</h3>
-                <p className="text-slate-600 text-sm">Navigate to the application channel and fill out the form. Provide detailed and honest answers.</p>
-              </div>
-            </div>
-            <div className="flex gap-4 items-start">
-              <div className="w-10 h-10 bg-slate-900 text-white font-bold rounded-full flex items-center justify-center shrink-0">3</div>
-              <div>
-                <h3 className="text-lg font-bold text-slate-900 mb-1">Attend an Interview</h3>
-                <p className="text-slate-600 text-sm">If your application is accepted, a member of the Field Training Bureau will reach out to schedule an interview.</p>
-              </div>
-            </div>
-            <div className="flex gap-4 items-start">
-              <div className="w-10 h-10 bg-orange-500 text-white font-bold rounded-full flex items-center justify-center shrink-0">4</div>
-              <div>
-                <h3 className="text-lg font-bold text-slate-900 mb-1">Begin Training</h3>
-                <p className="text-slate-600 text-sm">Upon passing the interview, you will be given the Probationary Operator role and begin your training journey.</p>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Requirements Callout */}
-        <div className="bg-slate-100 border border-slate-300 rounded-lg p-6 flex flex-col sm:flex-row items-center justify-between gap-6">
-          <div>
-            <h3 className="font-bold text-slate-900 mb-1">Before you apply...</h3>
-            <p className="text-sm text-slate-600">Make sure you meet all the requirements listed on the About page (Age 13+, good standing, etc).</p>
-          </div>
-          <button onClick={() => setCurrentPage('about')} className="shrink-0 text-sm font-bold text-orange-600 hover:underline">
-            View Requirements
-          </button>
-        </div>
-
-      </div>
+      <div className="bg-slate-900 text-white py-20 px-6 border-b-4 border-orange-500"><div className="max-w-4xl mx-auto text-center"><h1 className="text-5xl font-black mb-6 tracking-tight">Join the LKDOT Team</h1><p className="text-xl text-slate-300 leading-relaxed mb-8">Are you looking for a way to give back to the community? We are actively recruiting dedicated individuals to join our ranks.</p><a href={DISCORD_INVITE_LINK} target="_blank" rel="noopener noreferrer" className="inline-block bg-orange-600 hover:bg-orange-500 text-white text-lg font-bold uppercase tracking-wide px-10 py-4 rounded-md transition">Open Application Form</a></div></div>
     </section>
   );
 
   return (
     <div className="min-h-screen bg-white font-sans text-slate-800 flex flex-col relative">
       
+      {/* COMPLAINT MODAL */}
       {isModalOpen && (
         <div className="fixed inset-0 bg-black/60 z-[100] flex items-center justify-center p-4">
           <div className="bg-white rounded-lg shadow-xl w-full max-w-lg overflow-hidden flex flex-col">
-            <div className="bg-slate-900 px-6 py-4 flex justify-between items-center border-b-4 border-orange-500">
-              <h3 className="text-white font-bold text-lg flex items-center gap-2"><Shield size={18}/> File an OOS Complaint</h3>
-              <button onClick={() => { setIsModalOpen(false); setSuccessMsg(''); }} className="text-slate-400 hover:text-white"><X size={20}/></button>
-            </div>
+            <div className="bg-slate-900 px-6 py-4 flex justify-between items-center border-b-4 border-orange-500"><h3 className="text-white font-bold text-lg flex items-center gap-2"><Shield size={18}/> File an OOS Complaint</h3><button onClick={() => { setIsModalOpen(false); setSuccessMsg(''); }} className="text-slate-400 hover:text-white"><X size={20}/></button></div>
             <div className="p-6">
               {successMsg ? (
-                <div className="text-center py-8">
-                  <div className="w-16 h-16 bg-green-100 text-green-600 rounded-full flex items-center justify-center mx-auto mb-4"><Shield size={32} /></div>
-                  <h4 className="text-xl font-bold text-slate-900 mb-2">Complaint Filed</h4>
-                  <p className="text-slate-600 text-sm mb-4">{successMsg}</p>
-                  <p className="text-xs text-slate-400">OOS has been notified in Discord. Keep this Case ID for your records.</p>
-                </div>
+                <div className="text-center py-8"><div className="w-16 h-16 bg-green-100 text-green-600 rounded-full flex items-center justify-center mx-auto mb-4"><Shield size={32} /></div><h4 className="text-xl font-bold text-slate-900 mb-2">Complaint Filed</h4><p className="text-slate-600 text-sm mb-4">{successMsg}</p></div>
               ) : (
                 <form onSubmit={handleComplaintSubmit} className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Your Name (Leave blank for anonymous)</label>
-                    <input type="text" value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} className="w-full border border-slate-300 rounded p-2 text-sm focus:outline-orange-500" placeholder="John Doe" />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Category</label>
-                    <select value={formData.category} onChange={e => setFormData({...formData, category: e.target.value})} className="w-full border border-slate-300 rounded p-2 text-sm focus:outline-orange-500">
-                      <option>Employee Misconduct</option>
-                      <option>Abuse of Authority</option>
-                      <option>Unprofessional Conduct</option>
-                      <option>Policy Violation</option>
-                      <option>Operational Issue</option>
-                      <option>Other</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Who or What is this regarding?</label>
-                    <input type="text" required value={formData.subject} onChange={e => setFormData({...formData, subject: e.target.value})} className="w-full border border-slate-300 rounded p-2 text-sm focus:outline-orange-500" placeholder="e.g., Officer Smith" />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Detailed Description</label>
-                    <textarea required rows={4} value={formData.description} onChange={e => setFormData({...formData, description: e.target.value})} className="w-full border border-slate-300 rounded p-2 text-sm focus:outline-orange-500" placeholder="Please provide as much detail as possible..."></textarea>
-                  </div>
-                  <button type="submit" disabled={isSubmitting} className="w-full bg-orange-600 hover:bg-orange-700 text-white font-bold py-3 rounded transition disabled:opacity-50">
-                    {isSubmitting ? 'Submitting...' : 'Submit to OOS'}
-                  </button>
+                  <div><label className="block text-xs font-bold text-slate-700 uppercase mb-1">Your Name (Optional)</label><input type="text" value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} className="w-full border border-slate-300 rounded p-2 text-sm" placeholder="John Doe" /></div>
+                  <div><label className="block text-xs font-bold text-slate-700 uppercase mb-1">Category</label><select value={formData.category} onChange={e => setFormData({...formData, category: e.target.value})} className="w-full border border-slate-300 rounded p-2 text-sm"><option>Employee Misconduct</option><option>Abuse of Authority</option><option>Unprofessional Conduct</option><option>Policy Violation</option></select></div>
+                  <div><label className="block text-xs font-bold text-slate-700 uppercase mb-1">Regarding</label><input type="text" required value={formData.subject} onChange={e => setFormData({...formData, subject: e.target.value})} className="w-full border border-slate-300 rounded p-2 text-sm" placeholder="Officer Smith" /></div>
+                  <div><label className="block text-xs font-bold text-slate-700 uppercase mb-1">Description</label><textarea required rows={4} value={formData.description} onChange={e => setFormData({...formData, description: e.target.value})} className="w-full border border-slate-300 rounded p-2 text-sm"></textarea></div>
+                  <button type="submit" disabled={isSubmitting} className="w-full bg-orange-600 hover:bg-orange-700 text-white font-bold py-3 rounded transition">{isSubmitting ? 'Submitting...' : 'Submit to OOS'}</button>
                 </form>
               )}
             </div>
@@ -579,15 +355,29 @@ export default function App() {
         </div>
       )}
 
+      {/* TOP BAR */}
       <div className="bg-slate-100 text-slate-600 text-xs px-6 py-2 flex justify-between items-center border-b border-slate-200">
         <div className="flex items-center gap-2"><span>An Official Website of Lakeview City Roleplay</span></div>
-        <div className="flex gap-4 font-semibold">
-          <a href="#" className="hover:text-orange-600 transition">Employee Portal Login</a>
-          <span className="text-slate-300">|</span>
-          <a href="#" className="hover:text-orange-600 transition">Contact Us</a>
+        <div className="flex gap-4 font-semibold items-center">
+          {user ? (
+            <>
+              <button onClick={() => setCurrentPage('dashboard')} className="text-orange-600 font-bold hover:underline">My Dashboard</button>
+              <span className="text-slate-300">|</span>
+              <button onClick={handleLogout} className="flex items-center gap-1 hover:text-red-500 transition"><LogOut size={14}/> Logout</button>
+            </>
+          ) : (
+            <>
+              <a href={DISCORD_LOGIN_URL} className="hover:text-orange-600 transition flex items-center gap-1">
+                {isLoggingIn ? 'Logging in...' : 'Employee Portal Login'}
+              </a>
+              <span className="text-slate-300">|</span>
+              <a href="#" className="hover:text-orange-600 transition">Contact Us</a>
+            </>
+          )}
         </div>
       </div>
 
+      {/* MAIN NAV */}
       <header className="bg-white sticky top-0 z-50 shadow-sm border-b-2 border-orange-600">
         <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
           <div className="flex items-center gap-3 cursor-pointer" onClick={() => setCurrentPage('home')}>
@@ -605,15 +395,7 @@ export default function App() {
             <button onClick={() => setCurrentPage('recruitment')} className={`${currentPage === 'recruitment' ? 'text-orange-600 border-b-2 border-orange-600 pb-1' : 'hover:text-orange-600 transition'}`}>Recruitment</button>
             <button onClick={() => setIsModalOpen(true)} className="text-slate-700 hover:text-orange-600 transition uppercase font-bold">File a Complaint</button>
           </nav>
-          
-          <a 
-            href={DISCORD_INVITE_LINK} 
-            target="_blank" 
-            rel="noopener noreferrer"
-            className="bg-orange-600 hover:bg-orange-700 text-white text-sm font-bold uppercase tracking-wide px-6 py-3 rounded-md transition shadow-sm inline-block"
-          >
-            Apply Now
-          </a>
+          <a href={DISCORD_INVITE_LINK} target="_blank" rel="noopener noreferrer" className="bg-orange-600 hover:bg-orange-700 text-white text-sm font-bold uppercase tracking-wide px-6 py-3 rounded-md transition shadow-sm inline-block">Apply Now</a>
         </div>
       </header>
 
@@ -622,7 +404,9 @@ export default function App() {
       {currentPage === 'about' && <AboutPage />}
       {currentPage === 'roadwork' && <RoadworkPage />}
       {currentPage === 'recruitment' && <RecruitmentPage />}
+      {currentPage === 'dashboard' && <DashboardPage />}
 
+      {/* FOOTER */}
       <footer className="bg-white border-t border-slate-200 py-10 px-6 mt-auto">
         <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-12 gap-8 items-start">
           <div className="md:col-span-6 flex flex-col sm:flex-row gap-5 items-start">
@@ -633,21 +417,8 @@ export default function App() {
               <p className="text-sm text-slate-700">Site created by Hypol17 - Current department director.</p>
             </div>
           </div>
-          <div className="md:col-span-3">
-            <h4 className="text-orange-700 font-bold text-lg mb-3">Quick Links</h4>
-            <ul className="space-y-1.5 text-sm text-slate-800">
-              <li><a href="#" className="underline decoration-slate-300 underline-offset-4 hover:text-orange-700 transition">Handbook</a></li>
-              <li><a href="#" className="underline decoration-slate-300 underline-offset-4 hover:text-orange-700 transition">Policies</a></li>
-              <li><a href="#" className="underline decoration-slate-300 underline-offset-4 hover:text-orange-700 transition">Safety Standards</a></li>
-            </ul>
-          </div>
-          <div className="md:col-span-3">
-            <h4 className="text-orange-700 font-bold text-lg mb-3">Department of Transportation</h4>
-            <p className="text-sm text-slate-700">310 Cline Street, Lakeview City, CA</p>
-          </div>
         </div>
       </footer>
-
     </div>
   );
 }
