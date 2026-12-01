@@ -21,9 +21,11 @@ export default function App() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
 
+  // ⚠️ REPLACE THESE TWO LINES
   const DISCORD_INVITE_LINK = "https://discord.gg/N8sB6XTXxC";
-  const API_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3001';
   const CLIENT_ID = "1569636166414766182"; 
+  
+  const API_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3001';
   const REDIRECT_URI = "https://lakeview-dot-sage.vercel.app/";
   const DISCORD_LOGIN_URL = `https://discord.com/api/oauth2/authorize?client_id=${CLIENT_ID}&redirect_uri=${encodeURIComponent(REDIRECT_URI)}&response_type=code&scope=identify`;
 
@@ -153,8 +155,52 @@ export default function App() {
     </section>
   );
 
-  // (DivisionsPage, AboutPage, RoadworkPage, RecruitmentPage omitted for brevity. 
-  // YOU MUST PASTE YOUR EXISTING ONES BACK IN HERE)
+  const DivisionsPage = () => (
+    <section className="bg-slate-50 min-h-screen py-16">
+      <div className="max-w-7xl mx-auto px-6">
+        <div className="mb-12 text-center"><h1 className="text-4xl font-black text-slate-900 mb-4 tracking-tight uppercase">Divisional Information</h1><p className="text-slate-600 max-w-3xl mx-auto text-lg leading-relaxed">The Department of Transportation has many divisions. All of these divisions make up the Department of Transportation and allow us to work properly every single day.</p></div>
+        <div className="grid md:grid-cols-2 gap-8 mb-16">
+          <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200 border-t-4 border-t-orange-500"><div className="flex items-center gap-4 mb-4"><img src="/ftb.png" alt="FTB Logo" className="h-14 w-14 object-contain" /><h3 className="text-xl font-bold text-slate-900">Field Training Bureau</h3></div><p className="text-sm text-slate-600 mb-4 leading-relaxed">The Field Training Bureau focuses on training new members, such as Probationary Operators or Cadets.</p><div className="text-xs font-semibold text-slate-500 bg-slate-100 p-2 rounded">Ran by @S | FTD | qeann_11</div></div>
+          <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200 border-t-4 border-t-orange-500"><div className="flex items-center gap-4 mb-4"><img src="/hod.png" alt="HOD Logo" className="h-14 w-14 object-contain" /><h3 className="text-xl font-bold text-slate-900">Heavy Operations Division</h3></div><p className="text-sm text-slate-600 mb-4 leading-relaxed">The Heavy Operations division focuses on complex operations involving heavy machinery.</p><div className="text-xs font-semibold text-slate-500 bg-slate-100 p-2 rounded">Ran by @CS | HOD | Alienbrown15 | 227</div></div>
+          <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200 border-t-4 border-t-orange-500"><div className="flex items-center gap-4 mb-4"><img src="/oos.png" alt="OOS Logo" className="h-14 w-14 object-contain" /><h3 className="text-xl font-bold text-slate-900">Office of Operator Standards</h3></div><p className="text-sm text-slate-600 mb-4 leading-relaxed">The Office of Operator Standards focuses on managing complaints made by civilians or by members of the Department.</p><div className="text-xs font-semibold text-slate-500 bg-slate-100 p-2 rounded">Led by @COO | lkmn_155 | 120</div></div>
+          <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200 border-t-4 border-t-orange-500"><div className="flex items-center gap-4 mb-4"><img src="/cod.png" alt="COD Logo" className="h-14 w-14 object-contain" /><h3 className="text-xl font-bold text-slate-900">Construction Operations Division</h3></div><p className="text-sm text-slate-600 mb-4 leading-relaxed">The Construction Operations Division focuses on keeping the roads maintained and up to safety standards.</p><div className="text-xs font-semibold text-slate-500 bg-slate-100 p-2 rounded">Led by @CS | FTS | COD | blackispanda</div></div>
+          <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200 border-t-4 border-t-orange-500"><div className="flex items-center gap-4 mb-4"><img src="/dot.png" alt="DOT Comms Logo" className="h-14 w-14 object-contain" /><h3 className="text-xl font-bold text-slate-900">DOT Communications Center</h3></div><p className="text-sm text-slate-600 mb-4 leading-relaxed">The DOT Communications Center is always looking for new members. This is a partnership with the Emergency Communications Center.</p></div>
+          <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200 border-t-4 border-t-orange-500"><div className="flex items-center gap-4 mb-4"><img src="/ccd.png" alt="CCD Logo" className="h-14 w-14 object-contain" /><h3 className="text-xl font-bold text-slate-900">Community Coordination Division</h3></div><p className="text-sm text-slate-600 mb-4 leading-relaxed">The Community Coordination Division is a highly specialized division in LKDOT providing mass shifts, newsletters, and important news!</p><div className="text-xs font-semibold text-slate-500 bg-slate-100 p-2 rounded">Led by @Addie (Add2022_2)</div></div>
+        </div>
+        <div className="bg-slate-900 text-white p-6 rounded-lg shadow-md border-l-4 border-orange-500 text-center"><p className="text-sm font-medium">Divisional oversight is <strong className="text-orange-400">Maxx</strong>. He coordinates divisions, ensures announcements are approved, and helps pick the divisional command board.</p></div>
+      </div>
+    </section>
+  );
+
+  const AboutPage = () => (
+    <section className="bg-slate-50 min-h-screen py-16">
+      <div className="max-w-4xl mx-auto px-6">
+        <div className="text-center mb-12"><h1 className="text-4xl font-black text-slate-900 mb-4 tracking-tight uppercase">About the Department</h1><p className="text-lg text-slate-600">Serving the citizens of Lakeview City.</p></div>
+        <div className="bg-white p-8 rounded-lg shadow-sm border border-slate-200 border-l-4 border-l-orange-500 mb-10"><h2 className="text-sm font-bold text-orange-600 uppercase tracking-widest mb-3">Message from the Director</h2><p className="text-slate-700 leading-relaxed italic">"Greetings! Welcome to LKDOT, I am hypol17, the director, and I am very excited for the future of the department! We have many new things coming!"</p></div>
+        <div className="bg-white p-8 rounded-lg shadow-sm border border-slate-200 mb-10"><h2 className="text-xl font-bold text-slate-900 mb-4">Our Mission</h2><p className="text-slate-600 leading-relaxed mb-4">The Department of Transportation is a department responsible for managing and maintaining transportation systems.</p><p className="text-slate-600 leading-relaxed">We respond to roadway incidents, assist other emergency services, and manage construction or road closure operations across the city.</p><div className="mt-6 pt-4 border-t border-slate-100 text-sm font-semibold text-slate-500">Established in 2026.</div></div>
+        <div className="bg-white p-8 rounded-lg shadow-sm border border-slate-200 mb-10"><h2 className="text-xl font-bold text-slate-900 mb-6">Code of Conduct</h2><div className="space-y-6"><div><h3 className="font-bold text-slate-800 mb-2">Representation</h3><p className="text-slate-600 text-sm leading-relaxed">All operators within the Department are expected to wear appropriate uniforms and accessories. Personnel are expected to follow all department policies and utilize proper SPaG.</p></div><div><h3 className="font-bold text-slate-800 mb-2">Communications</h3><p className="text-slate-600 text-sm leading-relaxed">Department personnel should not interrupt others unless their peers are at risk. Operators are expected to be respectful and subordinate towards members of the supervisory board.</p></div></div></div>
+      </div>
+    </section>
+  );
+
+  const RoadworkPage = () => (
+    <section className="bg-slate-50 min-h-screen py-16">
+      <div className="max-w-5xl mx-auto px-6">
+        <div className="mb-12"><h1 className="text-4xl font-black text-slate-900 mb-4 tracking-tight uppercase">Active Roadwork & Closures</h1><p className="text-slate-600 text-lg">The following construction projects and road closures are currently active or scheduled within Lakeview City.</p></div>
+        {roadworks.length === 0 ? (
+          <div className="bg-white p-12 text-center rounded-lg border border-slate-200 shadow-sm"><CheckCircle2 size={48} className="text-green-500 mx-auto mb-4" /><h3 className="text-xl font-bold text-slate-900 mb-2">All Clear</h3><p className="text-slate-500">There are currently no active roadwork projects.</p></div>
+        ) : (
+          <div className="space-y-4">{roadworks.map((rw, index) => (<div key={index} className="bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden flex flex-col md:flex-row"><div className={`p-6 md:w-48 flex flex-col justify-center items-center text-center border-b md:border-b-0 md:border-r border-slate-200 ${rw.status === 'In Progress' ? 'bg-orange-50' : rw.status === 'Scheduled' ? 'bg-blue-50' : 'bg-slate-50'}`}><span className={`text-xs font-black uppercase tracking-widest mb-2 ${rw.status === 'In Progress' ? 'text-orange-600' : rw.status === 'Scheduled' ? 'text-blue-600' : 'text-slate-600'}`}>{rw.status}</span></div><div className="p-6 flex-1"><div className="flex items-start justify-between mb-2"><h3 className="text-xl font-bold text-slate-900">{rw.location}</h3><span className="bg-slate-100 text-slate-600 text-xs font-bold px-2 py-1 rounded">{rw.work_type}</span></div><p className="text-sm text-slate-600 mb-4">{rw.description}</p></div></div>))}</div>
+        )}
+      </div>
+    </section>
+  );
+
+  const RecruitmentPage = () => (
+    <section className="bg-slate-50 min-h-screen">
+      <div className="bg-slate-900 text-white py-20 px-6 border-b-4 border-orange-500"><div className="max-w-4xl mx-auto text-center"><h1 className="text-5xl font-black mb-6 tracking-tight">Join the LKDOT Team</h1><p className="text-xl text-slate-300 leading-relaxed mb-8">Are you looking for a way to give back to the community? We are actively recruiting dedicated individuals to join our ranks.</p><a href={DISCORD_INVITE_LINK} target="_blank" rel="noopener noreferrer" className="inline-block bg-orange-600 hover:bg-orange-500 text-white text-lg font-bold uppercase tracking-wide px-10 py-4 rounded-md transition">Open Application Form</a></div></div>
+    </section>
+  );
 
   return (
     <div className="min-h-screen bg-white font-sans text-slate-800 flex flex-col relative">
@@ -224,8 +270,11 @@ export default function App() {
       </header>
 
       {currentPage === 'home' && <HomePage />}
+      {currentPage === 'divisions' && <DivisionsPage />}
+      {currentPage === 'about' && <AboutPage />}
+      {currentPage === 'roadwork' && <RoadworkPage />}
+      {currentPage === 'recruitment' && <RecruitmentPage />}
       {currentPage === 'dashboard' && <DashboardPage />}
-      {/* PASTE YOUR OTHER PAGES BACK HERE */}
 
       <footer className="bg-white border-t border-slate-200 py-10 px-6 mt-auto">
         <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-12 gap-8 items-start">
