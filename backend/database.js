@@ -15,7 +15,6 @@ db.exec(`
     discord_username TEXT,
     discord_avatar TEXT,
     email TEXT,
-    password_hash TEXT,
     is_admin INTEGER DEFAULT 0,
     last_login TEXT,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -27,22 +26,17 @@ db.exec(`
     user_id INTEGER REFERENCES users(id),
     discord_id TEXT UNIQUE,
     discord_username TEXT,
-    roblox_username TEXT,
     display_name TEXT NOT NULL,
     callsign TEXT,
     rank TEXT NOT NULL DEFAULT 'Junior Operator',
     division TEXT DEFAULT 'HOD',
     join_date TEXT DEFAULT CURRENT_TIMESTAMP,
     status TEXT DEFAULT 'Active',
-    training_status TEXT DEFAULT 'Not Started',
     supervisor_id INTEGER REFERENCES employees(id),
     total_hours REAL DEFAULT 0,
     weekly_hours REAL DEFAULT 0,
     monthly_hours REAL DEFAULT 0,
-    last_clock_in TEXT,
-    last_clock_out TEXT,
     is_on_duty INTEGER DEFAULT 0,
-    notes TEXT,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
   );
@@ -79,7 +73,6 @@ db.exec(`
     content TEXT NOT NULL,
     author_id INTEGER REFERENCES employees(id),
     is_public INTEGER DEFAULT 1,
-    is_pinned INTEGER DEFAULT 0,
     discord_message_id TEXT,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
   );
@@ -92,9 +85,21 @@ db.exec(`
     subject_employee_id INTEGER REFERENCES employees(id),
     category TEXT NOT NULL,
     description TEXT NOT NULL,
-    evidence TEXT,
     status TEXT DEFAULT 'Submitted',
-    assigned_to INTEGER REFERENCES employees(id),
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE TABLE IF NOT EXISTS roadwork_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id TEXT UNIQUE NOT NULL,
+    employee_id INTEGER NOT NULL REFERENCES employees(id),
+    location TEXT NOT NULL,
+    road_affected TEXT,
+    work_type TEXT NOT NULL,
+    description TEXT NOT NULL,
+    proposed_start TEXT,
+    proposed_end TEXT,
+    status TEXT DEFAULT 'Submitted',
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
   );
 
