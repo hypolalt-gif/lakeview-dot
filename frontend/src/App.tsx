@@ -24,7 +24,7 @@ export default function App() {
   const DISCORD_INVITE_LINK = "https://discord.gg/N8sB6XTXxC";
   const API_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3001';
   
-  // ⚠️ REPLACE THIS WITH YOUR ACTUAL CLIENT ID FROM DISCORD DEVELOPER PORTAL
+  // ⚠️ REPLACE THIS WITH YOUR ACTUAL CLIENT ID
   const CLIENT_ID = "1569636166414766182"; 
   
   const REDIRECT_URI = "https://lakeview-dot-sage.vercel.app/";
@@ -56,8 +56,9 @@ export default function App() {
           setCurrentPage('dashboard');
           window.history.replaceState({}, document.title, "/"); 
         })
-        .catch(() => {
-          alert('Login failed. Please try again.');
+        .catch(err => {
+          console.error("Auth Error Details:", err.response?.data || err);
+          alert(`Login failed: ${err.response?.data?.error || err.message}\n\nPress F12 and check the Console tab for details.`);
         })
         .finally(() => setIsLoggingIn(false));
     }

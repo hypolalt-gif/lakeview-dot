@@ -3,7 +3,7 @@ const jwt = require('jsonwebtoken');
 const db = require('../database');
 const router = express.Router();
 
-// Middleware to verify a user is logged in
+// Middleware to verify JWT
 function verifyToken(req, res, next) {
   const auth = req.headers.authorization;
   if (!auth || !auth.startsWith('Bearer ')) {
@@ -14,17 +14,24 @@ function verifyToken(req, res, next) {
     req.user = jwt.verify(token, process.env.JWT_SECRET);
     next();
   } catch (err) {
-    return res.status(401).json({ error: 'Invalid token' });
+    return res.status(401).json({ error: 'Invalid or expired token' });
   }
 }
 
-// Discord OAuth callback (Website Login)
+// Discord OAuth callback
 router.post('/discord-callback', async (req, res) => {
   try {
     const { code } = req.body;
     if (!code) return res.status(400).json({ error: 'Missing code' });
 
-    // Exchange code for token from Discord
+    // Ensure FRONTEND_URL ends with exactly one slash, and no more.
+    let baseUrl = process.env.FRONTEND_URL || 'https://lakeview-dot-sage.vercel.app';
+    if (baseUrl.endsWith('/')) {
+      baseUrl = baseUrl.slice(0, -1); // Remove trailing slash
+    }
+    const finalRedirectUri = `${baseUrl}/`;
+
+    // Exchange code for token
     const tokenRes = await fetch('https://discord.com/api/oauth2/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -33,15 +40,18 @@ router.post('/discord-callback', async (req, res) => {
         client_secret: process.env.DISCORD_CLIENT_SECRET,
         grant_type: 'authorization_code',
         code: code,
-        redirect_uri: `${process.env.FRONTEND_URL}/auth/callback`
+        redirect_uri: finalRedirectUri
       })
     });
+    
     const tokenData = await tokenRes.json();
+    
     if (!tokenData.access_token) {
-      return res.status(400).json({ error: 'Failed to get Discord token' });
+      console.error('❌ Discord Token Exchange Failed:', tokenData);
+      return res.status(400).json({ error: 'Failed to get Discord token', details: tokenData });
     }
 
-    // Get user info from Discord
+    // Get user info
     const userRes = await fetch('https://discord.com/api/users/@me', {
       headers: { Authorization: `Bearer ${tokenData.access_token}` }
     });
