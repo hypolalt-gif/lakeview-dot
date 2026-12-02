@@ -1,164 +1,418 @@
-require('dotenv').config();
-const { Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
-const axios = require('axios');
-const express = require('express');
+const path = require('path');
+require('dotenv').config({ path: path.resolve(__dirname, '.env') });
+
+const {
+  Client,
+  GatewayIntentBits,
+  REST,
+  Routes,
+  EmbedBuilder,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  StringSelectMenuBuilder
+} = require('discord.js');
+
+const { apiFor, API_URL } = require('./apiClient');
+const { buildMainCommands, buildOosCommand } = require('./commands/registry');
+const { dispatchCommand } = require('./handlers/commandDispatcher');
+const { handlePanelButton, handleModalSubmit } = require('./handlers/panels');
+const { createSyncServer } = require('./handlers/syncServer');
 
 const client = new Client({
-  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent]
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent
+  ]
 });
 
-const API_URL = process.env.API_URL || 'http://localhost:3001';
+const BOT_PORT = process.env.BOT_PORT || 3002;
+const syncApp = createSyncServer(client);
+syncApp.listen(BOT_PORT, () => console.log(`🤖 Bot Sync API listening on port ${BOT_PORT} (Backend: ${API_URL})`));
 
-// --- EXPRESS SERVER ---
-const app = express();
-app.use(express.json());
-
-// Receive OOS Reports
-app.post('/send-oos-report', async (req, res) => {
-  const { complaintId, name, category, subject, description } = req.body;
-  try {
-    const forumChannel = await client.channels.fetch(process.env.OOS_FORUM_CHANNEL_ID);
-    const logChannel = await client.channels.fetch(process.env.OOS_LOG_CHANNEL_ID);
-    
-    const reportEmbed = new EmbedBuilder()
-      .setAuthor({ name: 'Operator Report Submitted' }) 
-      .setDescription(`A report was submitted. ID: **${complaintId}**\n\n- Reporter: **${name}**\n- User: **${subject}**\n- Reason: **${category}**\n- Details: **${description}**`)
-      .setColor(0x2f3136);
-
-    const claimRow = new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId(`claim_${complaintId}`).setLabel('Claim Report').setStyle(ButtonStyle.Secondary)
-    );
-
-    await forumChannel.threads.create({ name: `Report | ${subject}`, message: { content: `<@&${process.env.OOS_ROLE_ID}>`, embeds: [reportEmbed], components: [claimRow] } });
-    await logChannel.send({ content: `<@&${process.env.OOS_ROLE_ID}> New report by **${name}** regarding **${subject}**.` });
-    res.json({ success: true });
-  } catch (error) { res.status(500).json({ error: 'Failed' }); }
-});
-
-// Receive LOA Requests
-app.post('/send-loa-request', async (req, res) => {
-  const { requestId, discordId, displayName, reason, startDate, expectedReturn } = req.body;
-  try {
-    const loaChannel = await client.channels.fetch('1493397185952485498');
-    
-    const embed = new EmbedBuilder()
-      .setTitle('📅 New LOA Request')
-      .setDescription(`**User:** <@${discordId}> (${displayName})\n**Reason:** ${reason}\n**Start Date:** ${startDate}\n**Expected Return:** ${expectedReturn}`)
-      .setColor(0xF1C40F)
-      .setFooter({ text: `Request ID: ${requestId}` });
-
-    const row = new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId(`loa|approve|${requestId}|${discordId}`).setLabel('Approve').setStyle(ButtonStyle.Success),
-      new ButtonBuilder().setCustomId(`loa|decline|${requestId}|${discordId}`).setLabel('Decline').setStyle(ButtonStyle.Danger)
-    );
-
-    await loaChannel.send({ content: `<@&1532925152206000279>`, embeds: [embed], components: [row] });
-    res.json({ success: true });
-  } catch (error) { console.error(error); res.status(500).json({ error: 'Failed' }); }
-});
-
-app.listen(3002, () => console.log('🤖 Bot API listening on port 3002'));
-
-// --- SLASH COMMANDS ---
-const slashCommands = [
-  new SlashCommandBuilder().setName('shift-manage').setDescription('Manage your shift').addStringOption(o => o.setName('type').setDescription('Type').setRequired(true).addChoices({name:'On Duty',value:'On Duty'},{name:'HOD',value:'HOD'},{name:'FTO',value:'FTO'})),
-  new SlashCommandBuilder().setName('leaderboard').setDescription('Top shift leaders')
-];
+function formatDuration(seconds) {
+  if (!seconds) return '0 seconds';
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = seconds % 60;
+  const str = [];
+  if (h > 0) str.push(`${h} hours`);
+  if (m > 0) str.push(`${m} minutes`);
+  if (s > 0 || str.length === 0) str.push(`${s} seconds`);
+  return str.join(', ');
+}
 
 client.once('ready', async () => {
-  console.log(`✅ Logged in as ${client.user.tag}!`);
-  const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
-  try {
-    await rest.put(Routes.applicationGuildCommands(process.env.DISCORD_CLIENT_ID, process.env.DISCORD_GUILD_ID), { body: slashCommands });
-    console.log('✅ Slash commands registered!');
-  } catch (error) { console.error(error); }
+  console.log(`✅ Discord Bot logged in as ${client.user.tag}!`);
 
-  // --- AUTO-END LOA CHECKER (Every 30 minutes) ---
+  const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
+  const mainCommands = buildMainCommands().map(c => c.toJSON());
+  const oosOnlyCommands = [buildOosCommand().toJSON()];
+
+  try {
+    if (process.env.DISCORD_CLIENT_ID && process.env.DISCORD_GUILD_ID) {
+      await rest.put(
+        Routes.applicationGuildCommands(process.env.DISCORD_CLIENT_ID, process.env.DISCORD_GUILD_ID),
+        { body: mainCommands }
+      );
+      console.log(`✅ Registered ${mainCommands.length} slash commands to Main DOT Guild!`);
+    }
+    if (process.env.DISCORD_CLIENT_ID && process.env.OOS_GUILD_ID && process.env.OOS_GUILD_ID !== process.env.DISCORD_GUILD_ID) {
+      await rest.put(
+        Routes.applicationGuildCommands(process.env.DISCORD_CLIENT_ID, process.env.OOS_GUILD_ID),
+        { body: oosOnlyCommands }
+      );
+      console.log('✅ Registered separate OOS slash command group to OOS Guild!');
+    }
+  } catch (error) {
+    console.error('❌ Failed to register slash commands:', error.message);
+  }
+
+  // Sync Announcement Channel messages posted directly in Discord -> Website
+  client.on('messageCreate', async (message) => {
+    if (message.author.bot || !message.guild) return;
+
+    // 1. Auto-sync announcements posted in configured announcements channel
+    if (process.env.CHANNEL_ANNOUNCEMENTS && message.channel.id === process.env.CHANNEL_ANNOUNCEMENTS && message.content.length > 5) {
+      const lines = message.content.split('\n');
+      const title = lines[0].replace(/^#+\s*/, '').slice(0, 120) || 'Department Announcement';
+      const content = lines.slice(1).join('\n').trim() || message.content;
+      apiFor(message.author.id).post('/api/announcements/sync', {
+        title,
+        content,
+        discord_message_id: message.id,
+        author_name: message.member?.displayName || message.author.username
+      }).catch(() => {});
+    }
+
+    // 2. Unified dot (.) and dash (-) prefix command support
+    const prefix = message.content.startsWith('.') ? '.' : (message.content.startsWith('-') ? '-' : null);
+    if (!prefix) return;
+
+    const rawBody = message.content.slice(1).trim();
+    if (!rawBody) return;
+
+    // Tokenize supporting quoted strings
+    const tokens = rawBody.match(/"[^"]+"|\S+/g)?.map(t => t.replace(/^"|"$/g, '')) || [];
+    const commandName = (tokens[0] || '').toLowerCase();
+    const args = tokens.slice(1);
+
+    const knownCommands = new Set([
+      'ping', 'help', 'login', 'profile', 'hours', 'attendance', 'clockin', 'clockout',
+      'status', 'assignments', 'training', 'certifications', 'announcements', 'loa',
+      'complaint', 'roadwork', 'shift-manage', 'leaderboard', 'employee-search',
+      'employee-create', 'employee-edit', 'employee-rank', 'employee-transfer',
+      'employee-status', 'employee-notes', 'assign', 'assignment-remove', 'loa-review',
+      'application-review', 'roadwork-review', 'announcement-create', 'attendance-review',
+      'department-stats', 'management-dashboard', 'shift-admin', 'panel-deploy',
+      'oos', 'fto', 'executive'
+    ]);
+
+    if (!knownCommands.has(commandName)) return;
+
+    await dispatchCommand({
+      commandName,
+      subcommand: null,
+      actor: message.author,
+      member: message.member,
+      guild: message.guild,
+      channel: message.channel,
+      args,
+      restText: args.join(' '),
+      getOptionUser: () => null,
+      getOptionString: () => null,
+      getOptionInt: () => null,
+      reply: async (payload) => {
+        if (typeof payload === 'string') return message.reply(payload);
+        const { ephemeral, ...clean } = payload;
+        return message.reply(clean);
+      },
+      renderShiftPanel: (targetId, shiftType, targetName) =>
+        renderShiftPanelMessage(message, targetId, shiftType, targetName)
+    });
+  });
+
+  // Periodic Role Counts Sync (Every 5 minutes)
+  const updateRoleCounts = async () => {
+    try {
+      const guild = client.guilds.cache.get(process.env.DISCORD_GUILD_ID);
+      if (!guild) return;
+      await guild.members.fetch();
+
+      const rolesToCount = [
+        { name: 'Specialist', id: process.env.ROLE_SPECIALIST },
+        { name: 'Senior Operator', id: process.env.ROLE_SENIOR_OPERATOR },
+        { name: 'Operator', id: process.env.ROLE_OPERATOR },
+        { name: 'Junior Operator', id: process.env.ROLE_JUNIOR_OPERATOR },
+        { name: 'Probationary', id: process.env.ROLE_PROBATIONARY },
+        { name: 'Field Supervisor', id: process.env.ROLE_FIELD },
+        { name: 'Crew Supervisor', id: process.env.ROLE_CREW },
+        { name: 'Management', id: process.env.ROLE_MANAGEMENT },
+        { name: 'Executive', id: process.env.ROLE_EXECUTIVE }
+      ];
+
+      const counts = [];
+      for (const role of rolesToCount) {
+        const roleObj = guild.roles.cache.get(role.id);
+        if (roleObj) {
+          counts.push({ role_name: role.name, count: roleObj.members.filter(m => !m.user.bot).size });
+        }
+      }
+      if (counts.length) {
+        await apiFor().post('/api/roles/sync', { counts });
+      }
+    } catch (err) {
+      console.error('❌ Role count sync error:', err.message);
+    }
+  };
+
+  updateRoleCounts();
+  setInterval(updateRoleCounts, 5 * 60 * 1000);
+
+  // Periodic Auto-End Expired LOA Check (Every 30 minutes)
   setInterval(async () => {
     try {
-      const res = await axios.get(`${API_URL}/api/loa/check-expired`);
-      const expiredLoas = res.data;
-
-      for (const loa of expiredLoas) {
-        // DM the user
+      const res = await apiFor().get('/api/loa/check-expired');
+      const guild = client.guilds.cache.get(process.env.DISCORD_GUILD_ID);
+      for (const loa of res.data) {
         try {
           const user = await client.users.fetch(loa.discord_id);
-          await user.send(`👋 Hello ${loa.display_name},\n\nYour Leave of Absence has officially ended today. Your LOA role has been removed and you are expected to return to duty. Welcome back!`);
-        } catch (e) { console.log(`Could not DM ${loa.display_name}`); }
-
-        // Remove LOA Role
+          await user.send(`👋 Hello ${loa.display_name},\nYour Leave of Absence (${loa.request_id}) has ended today. Your LOA role has been removed. Welcome back!`);
+        } catch {}
         try {
-          const guild = client.guilds.cache.get(process.env.DISCORD_GUILD_ID);
-          const member = await guild.members.fetch(loa.discord_id);
-          await member.roles.remove('1511738669961318642');
-        } catch (e) { console.log('Could not remove role'); }
+          if (guild && process.env.ROLE_LOA) {
+            const member = await guild.members.fetch(loa.discord_id);
+            await member.roles.remove(process.env.ROLE_LOA);
+          }
+        } catch {}
       }
-    } catch (err) { console.error('Auto-end LOA check failed:', err.message); }
-  }, 30 * 60 * 1000); // 30 minutes
+    } catch (err) {
+      console.error('Auto-end LOA check failed:', err.message);
+    }
+  }, 30 * 60 * 1000);
 });
 
-// --- INTERACTION HANDLER ---
-client.on('interactionCreate', async interaction => {
-  if (!interaction.isButton()) return;
-  
-  const parts = interaction.customId.split('|');
+client.on('interactionCreate', async (interaction) => {
+  try {
+    // 1. Slash Commands
+    if (interaction.isChatInputCommand()) {
+      const subcommand = interaction.options.getSubcommand(false);
+      await interaction.deferReply({
+        ephemeral: ['oos', 'executive', 'login', 'complaint', 'panel-deploy'].includes(interaction.commandName)
+      });
 
-  // --- LOA BUTTONS ---
-  if (parts[0] === 'loa') {
-    const action = parts[1];
-    const requestId = parts[2];
-    const targetId = parts[3];
+      return dispatchCommand({
+        commandName: interaction.commandName,
+        subcommand,
+        actor: interaction.user,
+        member: interaction.member,
+        guild: interaction.guild,
+        channel: interaction.channel,
+        args: [],
+        restText: '',
+        getOptionUser: (n) => interaction.options.getUser(n),
+        getOptionString: (n) => interaction.options.getString(n),
+        getOptionInt: (n) => interaction.options.getInteger(n),
+        reply: async (payload) => {
+          if (typeof payload === 'string') return interaction.editReply(payload);
+          const { ephemeral, ...clean } = payload;
+          return interaction.editReply(clean);
+        },
+        renderShiftPanel: (targetId, shiftType, targetName) =>
+          renderShiftPanelInteraction(interaction, targetId, shiftType, targetName, false)
+      });
+    }
 
-    await interaction.deferReply();
+    // 2. Modal Submissions
+    if (interaction.isModalSubmit()) {
+      return handleModalSubmit(interaction);
+    }
 
-    try {
-      if (action === 'approve') {
-        await axios.post(`${API_URL}/api/loa/action`, { requestId, action: 'approve' });
-        
-        // Add Role & DM
-        const guild = interaction.guild;
-        const member = await guild.members.fetch(targetId);
-        await member.roles.add('1511738669961318642').catch(()=>{});
-        
-        try {
-          const user = await client.users.fetch(targetId);
-          await user.send(`✅ **LOA Approved**\n\nYour Leave of Absence has been approved by management. Your LOA role has been applied. Please ensure you return on your expected date.`);
-        } catch (e) {}
+    // 3. Button Interactions
+    if (interaction.isButton()) {
+      const parts = interaction.customId.split('|');
 
-        await interaction.message.edit({ components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('disabled').setLabel('Approved').setStyle(ButtonStyle.Secondary).setDisabled(true))] });
-        await interaction.editReply(`✅ Approved LOA for <@${targetId}>.`);
-      } 
-      
-      else if (action === 'decline') {
-        await axios.post(`${API_URL}/api/loa/action`, { requestId, action: 'decline' });
-        
-        try {
-          const user = await client.users.fetch(targetId);
-          await user.send(`❌ **LOA Declined**\n\nUnfortunately, your Leave of Absence request has been declined by management. Please contact a supervisor for more details.`);
-        } catch (e) {}
-
-        await interaction.message.edit({ components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('disabled').setLabel('Declined').setStyle(ButtonStyle.Secondary).setDisabled(true))] });
-        await interaction.editReply(`❌ Declined LOA for <@${targetId}>.`);
+      if (parts[0] === 'panel') {
+        return handlePanelButton(interaction, parts[1]);
       }
 
-      else if (action === 'force-end') {
-        await axios.post(`${API_URL}/api/loa/action`, { requestId, action: 'force-end' });
-        
-        // Remove Role & DM
-        const guild = interaction.guild;
-        const member = await guild.members.fetch(targetId);
-        await member.roles.remove('1511738669961318642').catch(()=>{});
-
+      if (parts[0] === 'shift') {
+        const [, action, targetId, shiftType] = parts;
+        if (interaction.user.id !== targetId && !interaction.member.roles.cache.has(process.env.ROLE_MANAGEMENT)) {
+          return interaction.reply({ content: '❌ This is not your shift panel.', ephemeral: true });
+        }
         try {
-          const user = await client.users.fetch(targetId);
-          await user.send(`👋 **LOA Ended**\n\nYour Leave of Absence has been ended early by management. Your LOA role has been removed.`);
-        } catch (e) {}
-
-        await interaction.editReply(`⏹️ Force-ended LOA for <@${targetId}>.`);
+          const member = await interaction.guild.members.fetch(targetId);
+          if ((action === 'start' || action === 'resume') && process.env.ROLE_ON_DUTY) await member.roles.add(process.env.ROLE_ON_DUTY).catch(() => {});
+          if (action === 'end' && process.env.ROLE_ON_DUTY) await member.roles.remove(process.env.ROLE_ON_DUTY).catch(() => {});
+        } catch {}
+        await apiFor(interaction.user.id).post('/api/shifts/action', { discordId: targetId, shiftType, action }).catch((e) => {
+          console.error('Shift action error:', e.response?.data?.error || e.message);
+        });
+        return renderShiftPanelInteraction(interaction, targetId, shiftType, null, true);
       }
-    } catch (err) { await interaction.editReply('❌ Error processing LOA action.'); }
+
+      if (parts[0] === 'loa') {
+        const [, action, requestId, targetId] = parts;
+        await interaction.deferReply({ ephemeral: true });
+        try {
+          await apiFor(interaction.user.id).post('/api/loa/action', { requestId, action });
+          const label = action === 'approve' ? 'Approved' : 'Declined';
+          await interaction.message.edit({
+            components: [new ActionRowBuilder().addComponents(
+              new ButtonBuilder().setCustomId('disabled').setLabel(`${label} by ${interaction.user.username}`).setStyle(ButtonStyle.Secondary).setDisabled(true)
+            )]
+          });
+          return interaction.editReply(`✅ LOA \`${requestId}\` ${label.toLowerCase()} for <@${targetId}>.`);
+        } catch (err) {
+          return interaction.editReply(`❌ ${err.response?.data?.error || 'Error processing LOA action.'}`);
+        }
+      }
+
+      if (parts[0] === 'app') {
+        const [, decision, applicationId] = parts;
+        await interaction.deferReply({ ephemeral: true });
+        try {
+          const status = decision === 'accept' ? 'Accepted' : 'Denied';
+          await apiFor(interaction.user.id).post(`/api/applications/${applicationId}/review`, { status });
+          await interaction.message.edit({
+            components: [new ActionRowBuilder().addComponents(
+              new ButtonBuilder().setCustomId('disabled').setLabel(`${status} by ${interaction.user.username}`).setStyle(ButtonStyle.Secondary).setDisabled(true)
+            )]
+          });
+          return interaction.editReply(`✅ Application \`${applicationId}\` marked **${status}**.`);
+        } catch (err) {
+          return interaction.editReply(`❌ ${err.response?.data?.error || 'Error processing application.'}`);
+        }
+      }
+
+      // OOS Forum Report Claim / Validate / Invalidate
+      if (interaction.customId.startsWith('claim_')) {
+        const [, complaintId, caseId] = interaction.customId.split('_');
+        if (caseId) {
+          await apiFor(interaction.user.id).post(`/api/oos/cases/${caseId}/assign`, { investigatorId: interaction.user.id }).catch(() => {});
+        }
+        const originalEmbed = interaction.message.embeds[0];
+        const claimedEmbed = EmbedBuilder.from(originalEmbed)
+          .setAuthor({ name: 'Report Claimed — Under Investigation', iconURL: originalEmbed.author?.iconURL })
+          .setDescription(originalEmbed.description + `\n\n**Claimed by ${interaction.user} at <t:${Math.floor(Date.now() / 1000)}:R>.**`);
+
+        const actionRow = new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId(`validate_${complaintId}_${caseId || ''}`).setLabel('Complete / Validate').setStyle(ButtonStyle.Success),
+          new ButtonBuilder().setCustomId(`invalidate_${complaintId}_${caseId || ''}`).setLabel('Dismiss / Invalidate').setStyle(ButtonStyle.Danger)
+        );
+        return interaction.update({ embeds: [claimedEmbed], components: [actionRow] });
+      }
+
+      if (interaction.customId.startsWith('validate_') || interaction.customId.startsWith('invalidate_')) {
+        const isValid = interaction.customId.startsWith('validate_');
+        const [, , caseId] = interaction.customId.split('_');
+        if (caseId) {
+          await apiFor(interaction.user.id).patch(`/api/oos/cases/${caseId}`, {
+            status: isValid ? 'Completed' : 'Dismissed',
+            outcome: `${isValid ? 'Validated' : 'Dismissed'} via Discord OOS thread by ${interaction.user.username}`
+          }).catch(() => {});
+        }
+        const originalEmbed = interaction.message.embeds[0];
+        const updatedEmbed = EmbedBuilder.from(originalEmbed)
+          .setColor(isValid ? 0x16A34A : 0xDC2626)
+          .setDescription(originalEmbed.description + `\n\n${isValid ? '✅ **Validated' : '❌ **Dismissed'} by ${interaction.user} at <t:${Math.floor(Date.now() / 1000)}:R>.**`);
+        return interaction.update({ embeds: [updatedEmbed], components: [] });
+      }
+    }
+  } catch (err) {
+    console.error('Interaction error:', err);
   }
 });
 
-// Keep shift commands and other text commands below if needed...
-// (For brevity, shift logic is omitted here, but you can paste your shift command logic back into the client.on('interactionCreate') block above).
+async function buildShiftPanelPayload(targetId, shiftType, targetName, canAdmin) {
+  const res = await apiFor().get(`/api/shifts/${targetId}/${shiftType}`);
+  const data = res.data;
+
+  const embed = new EmbedBuilder()
+    .setTitle(targetName ? `Shift Management: @${targetName}` : 'Shift Management')
+    .setColor(0x2f3136)
+    .addFields({
+      name: '📋 All Time Information',
+      value: `**Shift Count:** ${data.shiftCount}\n**Total Duration:** ${formatDuration(data.totalSeconds)}\n**Average Duration:** ${formatDuration(data.averageSeconds)}`,
+      inline: false
+    });
+
+  let statusField = '';
+  if (data.currentShift) {
+    const cs = data.currentShift;
+    const startTs = Math.floor(new Date(cs.start_time + 'Z').getTime() / 1000);
+    if (cs.status === 'active') {
+      embed.setColor(0x2ECC71);
+      statusField = `**Status:** 🟢 On Shift\n**Started:** <t:${startTs}:R>\n**Shift Type:** ${shiftType}`;
+    } else {
+      embed.setColor(0xF1C40F);
+      const breakTs = Math.floor(new Date(cs.break_start_time + 'Z').getTime() / 1000);
+      statusField = `**Status:** 🟡 On Break\n**Started:** <t:${startTs}:R>\n**Break Started:** <t:${breakTs}:R>\n**Shift Type:** ${shiftType}`;
+    }
+  } else {
+    statusField = `**Status:** ⚪ Off Duty\n**Shift Type:** ${shiftType}`;
+  }
+  embed.addFields({ name: '⏱️ Current Shift', value: statusField, inline: false });
+
+  const row = new ActionRowBuilder();
+  if (!data.currentShift) {
+    row.addComponents(new ButtonBuilder().setCustomId(`shift|start|${targetId}|${shiftType}`).setLabel('Start').setStyle(ButtonStyle.Success).setEmoji('⏱️'));
+  } else if (data.currentShift.status === 'active') {
+    row.addComponents(
+      new ButtonBuilder().setCustomId(`shift|pause|${targetId}|${shiftType}`).setLabel('Pause').setStyle(ButtonStyle.Primary).setEmoji('⏸️'),
+      new ButtonBuilder().setCustomId(`shift|end|${targetId}|${shiftType}`).setLabel('End').setStyle(ButtonStyle.Danger).setEmoji('⏹️')
+    );
+  } else {
+    row.addComponents(
+      new ButtonBuilder().setCustomId(`shift|resume|${targetId}|${shiftType}`).setLabel('Resume').setStyle(ButtonStyle.Primary).setEmoji('▶️'),
+      new ButtonBuilder().setCustomId(`shift|end|${targetId}|${shiftType}`).setLabel('End').setStyle(ButtonStyle.Danger).setEmoji('⏹️')
+    );
+  }
+
+  const components = [row];
+  if (targetName && canAdmin) {
+    components.push(new ActionRowBuilder().addComponents(
+      new StringSelectMenuBuilder()
+        .setCustomId(`shift|adminactions|${targetId}|${shiftType}`)
+        .setPlaceholder('Shift Actions')
+        .addOptions([
+          { label: 'View Shift List', description: 'View shifts on website', value: 'view' }
+        ])
+    ));
+  }
+  return { embeds: [embed], components };
+}
+
+async function renderShiftPanelInteraction(interaction, targetId, shiftType, targetName = null, isUpdate = false) {
+  try {
+    const canAdmin = interaction.member?.roles?.cache?.has(process.env.ROLE_MANAGEMENT);
+    const payload = await buildShiftPanelPayload(targetId, shiftType, targetName, canAdmin);
+    if (isUpdate) return interaction.update(payload);
+    return interaction.editReply(payload);
+  } catch (err) {
+    const msg = err.response?.data?.error || 'Failed to load shift data.';
+    if (isUpdate) return interaction.reply({ content: `❌ ${msg}`, ephemeral: true });
+    return interaction.editReply(`❌ ${msg}`);
+  }
+}
+
+async function renderShiftPanelMessage(message, targetId, shiftType, targetName = null) {
+  try {
+    const canAdmin = message.member?.roles?.cache?.has(process.env.ROLE_MANAGEMENT);
+    const payload = await buildShiftPanelPayload(targetId, shiftType, targetName, canAdmin);
+    return message.reply(payload);
+  } catch (err) {
+    return message.reply(`❌ ${err.response?.data?.error || 'Failed to load shift data.'}`);
+  }
+}
+
+if (process.env.DISCORD_TOKEN) {
+  client.login(process.env.DISCORD_TOKEN).catch((err) => {
+    console.error('❌ Discord login failed:', err.message);
+  });
+} else {
+  console.warn('⚠️ DISCORD_TOKEN not set; bot running in offline sync-stub mode.');
+}

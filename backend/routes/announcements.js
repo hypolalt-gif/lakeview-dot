@@ -1,15 +1,21 @@
 const express = require('express');
 const db = require('../database');
+const { logAudit } = require('../utils/audit');
+const { broadcast } = require('../services/realtime');
+const { verifyBotOrToken } = require('../middleware/auth');
+
 const router = express.Router();
 
-// Get all public announcements for the website
+// Public announcements for the website
 router.get('/', (req, res) => {
   try {
     const announcements = db.prepare(`
-      SELECT * FROM announcements 
-      WHERE is_public = 1 
-      ORDER BY created_at DESC 
-      LIMIT 5
+      SELECT a.*, e.display_name as author_name
+      FROM announcements a
+      LEFT JOIN employees e ON a.author_id = e.id
+      WHERE a.is_public = 1
+      ORDER BY a.is_pinned DESC, a.created_at DESC
+      LIMIT 15
     `).all();
     res.json(announcements);
   } catch (err) {
@@ -17,23 +23,33 @@ router.get('/', (req, res) => {
   }
 });
 
-// Endpoint for the Discord bot to sync a new announcement
-router.post('/sync', (req, res) => {
-  const { title, content, discord_message_id, author_name } = req.body;
+// Sync an announcement posted in Discord
+router.post('/sync', verifyBotOrToken, (req, res) => {
+  const { title, content, discord_message_id, author_name, division_code } = req.body;
   try {
-    const stmt = db.prepare(`
-      INSERT INTO announcements (title, content, is_public, discord_message_id)
-      VALUES (?, ?, 1, ?)
-    `);
-    
-    // Add the Discord author's name to the content
-    const formattedContent = `${content}\n\n— Posted by ${author_name}`;
-    
-    stmt.run(title, formattedContent, discord_message_id);
-    console.log(`📢 Synced announcement from Discord: ${title}`);
+    if (!title || !content) return res.status(400).json({ error: 'title and content required' });
+
+    const existing = discord_message_id
+      ? db.prepare('SELECT id FROM announcements WHERE discord_message_id = ?').get(discord_message_id)
+      : null;
+    if (existing) return res.json({ success: true, duplicate: true });
+
+    const formattedContent = author_name ? `${content}\n\n— Posted by ${author_name}` : content;
+    db.prepare(`
+      INSERT INTO announcements (title, content, is_public, discord_message_id, division_code)
+      VALUES (?, ?, 1, ?, ?)
+    `).run(title, formattedContent, discord_message_id || null, division_code || null);
+
+    logAudit({
+      actionType: 'ANNOUNCEMENT_SYNCED_FROM_DISCORD',
+      actorName: author_name || 'Discord',
+      relatedRecordId: discord_message_id || title,
+      source: 'discord'
+    });
+
+    broadcast('announcements:updated', { action: 'synced' });
     res.json({ success: true });
   } catch (err) {
-    console.error('Sync error:', err.message);
     res.status(500).json({ error: err.message });
   }
 });
