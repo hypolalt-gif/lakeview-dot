@@ -3,7 +3,7 @@ import {
   Award, Calendar, CheckCircle2, Clock, Construction, FileWarning,
   GraduationCap, Link2, Pause, Play, Shield, Square, UserCheck
 } from 'lucide-react';
-import { api, AuthState, formatDateOnly, formatDateTime } from '../lib/api';
+import { api, type AuthState, formatDateOnly, formatDateTime } from '../lib/api';
 import { AlertBanner, LoadingBlock, SimpleBarChart, StatCard, StatusBadge } from '../components/UI';
 
 export type EmployeeTab =

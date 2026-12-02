@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Activity, Database, Download, RefreshCw, Search, Settings, ShieldAlert } from 'lucide-react';
-import { api, API_URL, AuthState, formatDateTime } from '../lib/api';
+import { api, API_URL, type AuthState, formatDateTime } from '../lib/api';
 import { AlertBanner, LoadingBlock, SimpleBarChart, StatCard, StatusBadge } from '../components/UI';
 
 export type ExecutiveTab = 'exec_dashboard' | 'audit_logs' | 'reports' | 'system_config';

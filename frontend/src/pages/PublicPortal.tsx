@@ -3,7 +3,7 @@ import {
   ArrowRight, CheckCircle2, Clock, Construction, FileText, Shield,
   Truck, Users, Search, KeyRound, LogIn
 } from 'lucide-react';
-import { api, AuthState, DISCORD_INVITE_LINK, formatDateOnly, getDiscordLoginUrl } from '../lib/api';
+import { api, type AuthState, DISCORD_INVITE_LINK, formatDateOnly, getDiscordLoginUrl } from '../lib/api';
 import { AlertBanner, Modal, StatCard, StatusBadge } from '../components/UI';
 
 export type PublicPageKey = 'home' | 'about' | 'divisions' | 'announcements' | 'roadwork' | 'recruitment' | 'login';

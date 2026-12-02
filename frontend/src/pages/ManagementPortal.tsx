@@ -3,7 +3,7 @@ import {
   Award, Calendar, Check, ClipboardList, Construction, FileText,
   GraduationCap, Plus, Search, Truck, Users, Wrench, X
 } from 'lucide-react';
-import { api, AuthState, formatDateOnly, formatDateTime } from '../lib/api';
+import { api, type AuthState, formatDateOnly, formatDateTime } from '../lib/api';
 import { AlertBanner, LoadingBlock, Modal, SimpleBarChart, StatCard, StatusBadge } from '../components/UI';
 
 export type ManagementTab =
