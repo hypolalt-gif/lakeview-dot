@@ -9,7 +9,9 @@ const router = express.Router();
 // List all active divisions (public overview + members/stats if authenticated)
 router.get('/', optionalAuth, (req, res) => {
   try {
-    const divisions = db.prepare('SELECT * FROM divisions WHERE is_active = 1 ORDER BY code ASC').all();
+    const divisions = req.permissions?.isOOS
+      ? db.prepare('SELECT * FROM divisions WHERE is_active = 1 ORDER BY code ASC').all()
+      : db.prepare("SELECT * FROM divisions WHERE is_active = 1 AND code != 'OOS' ORDER BY code ASC").all();
     const enriched = divisions.map(d => {
       let config = {};
       try { config = JSON.parse(d.config_json || '{}'); } catch {}
@@ -36,8 +38,7 @@ router.get('/:code', verifyToken, (req, res) => {
     const div = db.prepare('SELECT * FROM divisions WHERE code = ?').get(code);
     if (!div) return res.status(404).json({ error: 'Division not found' });
 
-    // OOS details restricted unless user is OOS or Executive/Director
-    if (code === 'OOS' && !req.permissions?.isOOS && !req.permissions?.isExecutive) {
+    if (code === 'OOS' && !req.permissions?.isOOS) {
       return res.status(403).json({ error: 'OOS division internal page requires OOS authorization.' });
     }
 
@@ -91,8 +92,8 @@ router.patch('/:code', verifyToken, requireManagement, (req, res) => {
     const div = db.prepare('SELECT * FROM divisions WHERE code = ?').get(code);
     if (!div) return res.status(404).json({ error: 'Division not found' });
 
-    if (code === 'OOS' && !req.permissions?.isDirector && !req.permissions?.isExecutive) {
-      return res.status(403).json({ error: 'Only Executive Command or Director can edit OOS division settings.' });
+    if (code === 'OOS' && !req.permissions?.isOOSLead) {
+      return res.status(403).json({ error: 'Only OOS Lead Agent or Department Oversight can edit OOS division settings.' });
     }
 
     const { description, leadership_text, can_clock_in, config } = req.body;

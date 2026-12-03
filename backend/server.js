@@ -53,9 +53,9 @@ app.get('/api/public/overview', (req, res) => {
     const onDutyNow = db.prepare(`SELECT count(*) as c FROM employees WHERE is_on_duty = 1`).get().c;
     const activeRoadwork = db.prepare(`SELECT count(*) as c FROM roadwork_requests WHERE is_public = 1 AND status IN ('Approved', 'Scheduled', 'In Progress')`).get().c;
     const totalHours = db.prepare(`SELECT ROUND(COALESCE(SUM(total_hours), 0), 1) as h FROM employees WHERE employee_id != 'SYS'`).get().h;
-    const divisions = db.prepare(`SELECT code, name, description, leadership_text, logo_path FROM divisions WHERE is_active = 1 ORDER BY code ASC`).all();
+    const divisions = db.prepare(`SELECT code, name, description, leadership_text, logo_path FROM divisions WHERE is_active = 1 AND code != 'OOS' ORDER BY code ASC`).all();
     const ranks = db.prepare(`SELECT name, level, color, description FROM rank_definitions ORDER BY level DESC`).all();
-    const roleCounts = db.prepare(`SELECT role_name, count FROM role_counts`).all();
+    const roleCounts = db.prepare(`SELECT role_name, count FROM role_counts WHERE upper(role_name) != 'OOS'`).all();
     const fleetCount = db.prepare(`SELECT count(*) as c FROM vehicles WHERE status != 'Out of Service'`).get().c;
 
     res.json({

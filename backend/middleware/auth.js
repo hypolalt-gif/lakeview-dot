@@ -1,7 +1,8 @@
 const jwt = require('jsonwebtoken');
 const db = require('../database');
+const { computeOOSPermissions } = require('../utils/oosPermissions');
 
-const INTERNAL_KEY = process.env.INTERNAL_API_KEY || process.env.JWT_SECRET || 'lakeview-dot-internal';
+const INTERNAL_KEY = process.env.INTERNAL_API_KEY;
 
 function computePermissions(user, employee) {
   const rankName = employee?.rank || '';
@@ -18,10 +19,8 @@ function computePermissions(user, employee) {
   const isDeputy = Boolean(employee?.is_deputy || rankName === 'Deputy Director');
   const isExecutive = Boolean(user?.is_executive || user?.is_admin || employee?.is_executive || rankRow?.is_executive || isDeputy || isDirector);
   const isManagement = Boolean(employee?.is_management || rankRow?.is_management || isExecutive);
-  const isOOS = Boolean(employee?.is_oos || divSet.has('OOS') || isDeputy || isDirector || user?.is_admin);
   const isFTO = Boolean(employee?.is_fto || divSet.has('FTO') || isManagement);
-  const isOOSLead = Boolean(employee?.oos_role === 'Lead Agent' || isDeputy || isDirector || user?.is_admin);
-  const isOOSSupervisor = Boolean(employee?.oos_role === 'Supervisor' || employee?.oos_role === 'Lead Agent' || isOOSLead);
+  const oosPermissions = computeOOSPermissions(employee, divSet);
 
   return {
     rankLevel,
@@ -32,9 +31,7 @@ function computePermissions(user, employee) {
     isDeputy,
     isDirector,
     isAdmin: Boolean(user?.is_admin || isDirector),
-    isOOS,
-    isOOSSupervisor,
-    isOOSLead,
+    ...oosPermissions,
     isFTO
   };
 }
@@ -95,7 +92,7 @@ function optionalAuth(req, res, next) {
 
 function verifyBotOrToken(req, res, next) {
   const internalKey = req.headers['x-internal-key'];
-  if (internalKey && internalKey === INTERNAL_KEY) {
+  if (INTERNAL_KEY && internalKey && internalKey === INTERNAL_KEY) {
     const actorDiscordId = req.headers['x-actor-discord-id'] || req.body?.actorDiscordId || req.body?.discordId;
     const actor = actorDiscordId ? loadActorByDiscordId(actorDiscordId) : null;
     req.isBotRequest = true;

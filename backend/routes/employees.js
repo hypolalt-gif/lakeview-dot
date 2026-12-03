@@ -137,6 +137,16 @@ router.get('/', verifyBotOrToken, (req, res) => {
     if (onDuty === '1' || onDuty === 'true') {
       sql += ` AND e.is_on_duty = 1`;
     }
+    if (!req.permissions?.isOOS) {
+      sql += `
+        AND COALESCE(e.is_oos, 0) = 0
+        AND COALESCE(e.division, '') != 'OOS'
+        AND NOT EXISTS (
+          SELECT 1 FROM employee_division_memberships m
+          WHERE m.employee_id = e.id AND m.division_code = 'OOS'
+        )
+      `;
+    }
 
     sql += ` ORDER BY e.is_on_duty DESC, e.display_name ASC`;
     const rows = db.prepare(sql).all(...params);
@@ -158,9 +168,19 @@ router.get('/:identifier', verifyBotOrToken, (req, res) => {
     `).get(idf, idf, idf);
 
     if (!emp) return res.status(404).json({ error: 'Employee not found' });
+    const hasOosMembership = db.prepare(`
+      SELECT 1 FROM employee_division_memberships
+      WHERE employee_id = ? AND division_code = 'OOS'
+    `).get(emp.id);
+    if (
+      !req.permissions?.isOOS &&
+      (emp.is_oos || emp.division === 'OOS' || hasOosMembership)
+    ) {
+      return res.status(404).json({ error: 'Employee not found' });
+    }
 
     const isSelf = req.employee && req.employee.id === emp.id;
-    const canViewFull = req.isBotRequest || isSelf || req.permissions?.isManagement || req.permissions?.isOOS || req.permissions?.isFTO;
+    const canViewFull = isSelf || req.permissions?.isManagement || req.permissions?.isOOS || req.permissions?.isFTO;
     if (!canViewFull) return res.status(403).json({ error: 'Unauthorized' });
 
     const rankHistory = db.prepare('SELECT * FROM employee_ranks WHERE employee_id = ? ORDER BY created_at DESC').all(emp.id);
@@ -174,7 +194,7 @@ router.get('/:identifier', verifyBotOrToken, (req, res) => {
 
     // Only OOS or Deputy/Director can view full disciplinary history
     let disciplinary = [];
-    if (req.permissions?.isOOS || req.isBotRequest) {
+    if (req.permissions?.isOOS) {
       disciplinary = db.prepare('SELECT * FROM disciplinary_actions WHERE employee_id = ? ORDER BY created_at DESC').all(emp.id);
     }
 
@@ -211,6 +231,10 @@ router.post('/', verifyBotOrToken, requireManagement, async (req, res) => {
       isOos = false,
       isFto = false
     } = req.body;
+
+    if ((isOos || String(division).toUpperCase() === 'OOS') && !req.permissions?.isOOSLead) {
+      return res.status(403).json({ error: 'Only OOS Lead Agent or Department Oversight may enroll OOS members.' });
+    }
 
     if (!displayName) {
       return res.status(400).json({ error: 'displayName is required' });
@@ -296,8 +320,18 @@ router.post('/', verifyBotOrToken, requireManagement, async (req, res) => {
 });
 
 // Edit Employee general fields (callsign, supervisor, roblox_username, display_name, notes, flags)
-router.patch('/:identifier', verifyBotOrToken, requireManagement, (req, res) => {
+router.patch('/:identifier', verifyBotOrToken, (req, res) => {
   try {
+    if (!req.permissions?.isManagement && !req.permissions?.isOOSLead) {
+      return res.status(403).json({ error: 'Management or OOS leadership authorization required.' });
+    }
+    if (
+      !req.permissions?.isManagement &&
+      Object.keys(req.body).some(key => !['is_oos', 'oos_role'].includes(key))
+    ) {
+      return res.status(403).json({ error: 'OOS leadership may only modify OOS membership through this endpoint.' });
+    }
+
     const idf = req.params.identifier;
     const emp = db.prepare('SELECT * FROM employees WHERE id = ? OR employee_id = ? OR discord_id = ?').get(idf, idf, idf);
     if (!emp) return res.status(404).json({ error: 'Employee not found' });
@@ -318,11 +352,20 @@ router.patch('/:identifier', verifyBotOrToken, requireManagement, (req, res) => 
     let nextIsOos = emp.is_oos;
     let nextOosRole = emp.oos_role;
     if (typeof is_oos !== 'undefined' || typeof oos_role !== 'undefined') {
-      if (!req.permissions?.isExecutive && !req.permissions?.isDirector && !req.permissions?.isAdmin) {
-        return res.status(403).json({ error: 'Only Executive Command or Director can modify OOS permissions.' });
+      if (!req.permissions?.isOOSLead) {
+        return res.status(403).json({ error: 'Only OOS Lead Agent or Department Oversight can modify OOS membership.' });
       }
       if (typeof is_oos !== 'undefined') nextIsOos = is_oos ? 1 : 0;
-      if (typeof oos_role !== 'undefined') nextOosRole = oos_role || null;
+      if (typeof oos_role !== 'undefined') {
+        const validOosRoles = [
+          'Trainee Agent', 'Agent', 'Senior Agent', 'Supervisory Agent',
+          'Supervisor', 'Lead Agent', 'Department Oversight'
+        ];
+        if (oos_role && !validOosRoles.includes(oos_role)) {
+          return res.status(400).json({ error: `Invalid OOS role. Allowed: ${validOosRoles.join(', ')}` });
+        }
+        nextOosRole = oos_role || null;
+      }
     }
 
     db.prepare(`

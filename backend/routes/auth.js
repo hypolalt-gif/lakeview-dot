@@ -73,14 +73,14 @@ router.post('/setup-director', (req, res) => {
         const empRes = db.prepare(`
           INSERT INTO employees (
             employee_id, user_id, discord_id, discord_username, display_name, callsign,
-            rank, division, status, training_status, is_oos, oos_role, is_fto,
+            rank, division, status, training_status, is_fto,
             is_management, is_executive, is_deputy, is_director
-          ) VALUES (?, ?, ?, ?, ?, 'LV-01', 'Director', 'HOD', 'Active', 'Completed', 1, 'Lead Agent', 1, 1, 1, 0, 1)
+          ) VALUES (?, ?, ?, ?, ?, 'LV-01', 'Director', 'HOD', 'Active', 'Completed', 1, 1, 1, 0, 1)
         `).run(finalEmpId, userId, discordId, username, displayName);
         employee = db.prepare('SELECT * FROM employees WHERE id = ?').get(empRes.lastInsertRowid);
       } else {
         db.prepare(`
-          UPDATE employees SET user_id = ?, rank = 'Director', is_director = 1, is_executive = 1, is_management = 1, is_oos = 1, oos_role = 'Lead Agent'
+          UPDATE employees SET user_id = ?, rank = 'Director', is_director = 1, is_executive = 1, is_management = 1
           WHERE id = ?
         `).run(userId, employee.id);
         employee = db.prepare('SELECT * FROM employees WHERE id = ?').get(employee.id);

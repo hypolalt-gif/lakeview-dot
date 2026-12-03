@@ -5,7 +5,7 @@ const { logAudit, createNotification } = require('../utils/audit');
 const { getRoleMappingMap, getChannelMappingMap, getSetting } = require('./settingsService');
 
 const BOT_API_URL = process.env.BOT_API_URL || 'http://localhost:3002';
-const INTERNAL_KEY = process.env.INTERNAL_API_KEY || process.env.JWT_SECRET || 'lakeview-dot-internal';
+const INTERNAL_KEY = process.env.INTERNAL_API_KEY;
 
 function buildSyncContext() {
   return {
@@ -17,6 +17,10 @@ function buildSyncContext() {
 }
 
 async function dispatchToBot(taskType, payload) {
+  if (!INTERNAL_KEY) {
+    throw new Error('INTERNAL_API_KEY must be configured in backend/.env for Discord synchronization.');
+  }
+
   const context = buildSyncContext();
   const res = await axios.post(`${BOT_API_URL}/internal/sync`, {
     taskType,

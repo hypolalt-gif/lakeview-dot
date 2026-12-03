@@ -35,10 +35,15 @@ router.get('/dashboard', (req, res) => {
     const totalDisciplinary = db.prepare(`SELECT count(*) as c FROM disciplinary_actions WHERE status IN ('Approved', 'Executed')`).get().c;
 
     const investigators = db.prepare(`
-      SELECT id, employee_id, display_name, rank, oos_role
-      FROM employees
-      WHERE (is_oos = 1 OR division = 'OOS' OR is_deputy = 1 OR is_director = 1) AND status = 'Active'
-      ORDER BY display_name ASC
+      SELECT e.id, e.employee_id, e.display_name, e.rank, e.oos_role
+      FROM employees e
+      WHERE (
+        e.is_oos = 1 OR e.division = 'OOS' OR EXISTS (
+          SELECT 1 FROM employee_division_memberships m
+          WHERE m.employee_id = e.id AND m.division_code = 'OOS'
+        )
+      ) AND e.status = 'Active'
+      ORDER BY e.display_name ASC
     `).all();
 
     res.json({
@@ -177,8 +182,18 @@ router.post('/cases/:caseId/assign', (req, res) => {
     const oosCase = db.prepare('SELECT * FROM oos_cases WHERE case_id = ? OR id = ?').get(req.params.caseId, req.params.caseId);
     if (!oosCase) return res.status(404).json({ error: 'Case not found' });
 
-    const inv = db.prepare('SELECT * FROM employees WHERE id = ? OR employee_id = ? OR discord_id = ?').get(investigatorId, investigatorId, investigatorId);
-    if (!inv) return res.status(404).json({ error: 'Investigator not found' });
+    const inv = db.prepare(`
+      SELECT e.* FROM employees e
+      WHERE (e.id = ? OR e.employee_id = ? OR e.discord_id = ?)
+        AND e.status = 'Active'
+        AND (
+          e.is_oos = 1 OR e.division = 'OOS' OR EXISTS (
+            SELECT 1 FROM employee_division_memberships m
+            WHERE m.employee_id = e.id AND m.division_code = 'OOS'
+          )
+        )
+    `).get(investigatorId, investigatorId, investigatorId);
+    if (!inv) return res.status(404).json({ error: 'Active OOS investigator not found' });
 
     db.prepare(`
       UPDATE oos_cases
@@ -479,8 +494,8 @@ router.post('/disciplinary/:actionId/review', async (req, res) => {
       if (action.status !== 'Pending Secondary Review') {
         return res.status(400).json({ error: `Action is not awaiting secondary review (current: ${action.status}).` });
       }
-      if (!req.permissions?.isOOSSupervisor && !req.permissions?.isOOS) {
-        return res.status(403).json({ error: 'Secondary supervisor review requires OOS authorization.' });
+      if (!req.permissions?.isOOSSupervisor) {
+        return res.status(403).json({ error: 'Secondary review requires OOS supervisory authorization.' });
       }
 
       db.prepare(`
@@ -540,7 +555,7 @@ router.post('/disciplinary/:actionId/review', async (req, res) => {
         return res.status(400).json({ error: `Action is not awaiting Lead Agent approval (current: ${action.status}).` });
       }
       if (!req.permissions?.isOOSLead) {
-        return res.status(403).json({ error: 'Lead Agent, Deputy Director, or Director authorization is required for severe punishments.' });
+        return res.status(403).json({ error: 'OOS Lead Agent or Department Oversight authorization is required for severe actions.' });
       }
 
       db.prepare(`
