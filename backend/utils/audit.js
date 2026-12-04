@@ -43,7 +43,7 @@ function logAudit({
       relatedRecordId ?? null,
       detailsStr ?? null
     );
-    broadcast('audit:created', { eventId, actionType, actorName, relatedRecordId }, { publicOnly: false });
+    broadcast('audit:created', { eventId, actionType, actorName }, { publicOnly: false });
   } catch (err) {
     console.error('Audit log write failed:', err.message);
   }
@@ -81,6 +81,7 @@ function createNotification({
 
     broadcast('notification:created', {
       notificationId,
+      userId,
       employeeId: recipientEmployeeId,
       recipientDiscordId,
       targetRole,

@@ -5,9 +5,23 @@ require('dotenv').config({ path: path.resolve(__dirname, '.env') });
 const API_URL = process.env.API_URL || 'http://localhost:3001';
 const INTERNAL_KEY = process.env.INTERNAL_API_KEY;
 
+function isConfiguredInternalApiKey(key = INTERNAL_KEY) {
+  if (typeof key !== 'string') return false;
+  const value = key.trim();
+  return value.length >= 32 && !/^(CHANGE_ME|REPLACE_ME|YOUR_)/i.test(value);
+}
+
+function internalApiKeyMatches(provided, expected = INTERNAL_KEY) {
+  if (!isConfiguredInternalApiKey(expected) || typeof provided !== 'string') return false;
+  const expectedBuffer = Buffer.from(expected.trim(), 'utf8');
+  const providedBuffer = Buffer.from(provided.trim(), 'utf8');
+  return expectedBuffer.length === providedBuffer.length &&
+    require('crypto').timingSafeEqual(expectedBuffer, providedBuffer);
+}
+
 function apiFor(actorDiscordId = null) {
-  if (!INTERNAL_KEY) {
-    throw new Error('INTERNAL_API_KEY must be configured in bot/.env for backend communication.');
+  if (!isConfiguredInternalApiKey()) {
+    throw new Error('A strong INTERNAL_API_KEY must be configured in bot/.env and backend/.env for backend communication.');
   }
 
   const headers = {
@@ -23,4 +37,10 @@ function apiFor(actorDiscordId = null) {
   });
 }
 
-module.exports = { API_URL, INTERNAL_KEY, apiFor };
+module.exports = {
+  API_URL,
+  INTERNAL_KEY,
+  apiFor,
+  isConfiguredInternalApiKey,
+  internalApiKeyMatches
+};

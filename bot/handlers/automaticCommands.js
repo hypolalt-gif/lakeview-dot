@@ -2,14 +2,20 @@ const { EmbedBuilder } = require('discord.js');
 
 const DISCORD_ID_PATTERN = /^\d{17,20}$/;
 
-function getChannelMention(config, key) {
+function getChannelMention(config, key, guild, fallbackName) {
   const channelId = config[key];
-  if (!DISCORD_ID_PATTERN.test(String(channelId || ''))) return null;
-  return `<#${channelId}>`;
+  if (DISCORD_ID_PATTERN.test(String(channelId || ''))) return `<#${channelId}>`;
+
+  const channels = guild?.channels?.cache
+    ? Array.from(guild.channels.cache.values()).filter(channel =>
+      channel.name === fallbackName && channel.isTextBased?.()
+    )
+    : [];
+  return channels.length === 1 ? `<#${channels[0].id}>` : null;
 }
 
-function buildDivisionsEmbed(config = process.env) {
-  const divisionChannel = getChannelMention(config, 'CHANNEL_DIVISIONAL_INFORMATION');
+function buildDivisionsEmbed(config = process.env, guild) {
+  const divisionChannel = getChannelMention(config, 'CHANNEL_DIVISIONAL_INFORMATION', guild, 'divisional-information');
   if (!divisionChannel) return null;
 
   return new EmbedBuilder()
@@ -19,12 +25,12 @@ function buildDivisionsEmbed(config = process.env) {
     .setFooter({ text: 'Lakeview City Roleplay — Department of Transportation' });
 }
 
-function buildTrainingEmbed(config = process.env) {
+function buildTrainingEmbed(config = process.env, guild) {
   const channels = {
-    applyHere: getChannelMention(config, 'CHANNEL_APPLY_HERE'),
-    cadetNotices: getChannelMention(config, 'CHANNEL_CADET_NOTICES'),
-    robloxGroup: getChannelMention(config, 'CHANNEL_ROBLOX_GROUP'),
-    probationaryRequest: getChannelMention(config, 'CHANNEL_PROBATIONARY_REQUEST')
+    applyHere: getChannelMention(config, 'CHANNEL_APPLY_HERE', guild, 'apply-here'),
+    cadetNotices: getChannelMention(config, 'CHANNEL_CADET_NOTICES', guild, 'cadet-notices'),
+    robloxGroup: getChannelMention(config, 'CHANNEL_ROBLOX_GROUP', guild, 'roblox-group'),
+    probationaryRequest: getChannelMention(config, 'CHANNEL_PROBATIONARY_REQUEST', guild, 'probationary-request')
   };
   if (Object.values(channels).some(channel => !channel)) return null;
 
@@ -65,9 +71,9 @@ async function handleAutomaticCommand(message, commandName, args = [], config = 
   if (args.length > 0) return false;
 
   if (commandName === 'divisions') {
-    const embed = buildDivisionsEmbed(config);
+    const embed = buildDivisionsEmbed(config, message.guild);
     if (!embed) {
-      await message.reply('This command is not configured. Set a valid CHANNEL_DIVISIONAL_INFORMATION Discord channel ID.');
+      await message.reply('I could not find a unique #divisional-information channel. Set CHANNEL_DIVISIONAL_INFORMATION in bot/.env or create that channel.');
       return true;
     }
 
@@ -80,9 +86,9 @@ async function handleAutomaticCommand(message, commandName, args = [], config = 
       .filter(roleId => DISCORD_ID_PATTERN.test(String(roleId || '')));
     if (roleIds.length === 0 || !hasManagementPlus(message.member, config)) return true;
 
-    const embed = buildTrainingEmbed(config);
+    const embed = buildTrainingEmbed(config, message.guild);
     if (!embed) {
-      await message.reply('This command is not configured. Set valid Discord channel IDs for CHANNEL_APPLY_HERE, CHANNEL_CADET_NOTICES, CHANNEL_ROBLOX_GROUP, and CHANNEL_PROBATIONARY_REQUEST.');
+      await message.reply('I could not find all recruitment channels. Set their CHANNEL_* IDs in bot/.env or ensure the matching channels exist.');
       return true;
     }
 

@@ -4,9 +4,24 @@ const { generateId, sanitizeString } = require('../utils/security');
 const { logAudit, createNotification } = require('../utils/audit');
 const { enqueueAndDispatch } = require('../services/syncService');
 const { broadcast } = require('../services/realtime');
-const { verifyToken, verifyBotOrToken, requireEmployee, requireFTO } = require('../middleware/auth');
+const { verifyToken, verifyBotOrToken, requireEmployee } = require('../middleware/auth');
 
 const router = express.Router();
+
+function requireFTOManagement(req, res, next) {
+  const role = req.permissions?.divisionRoles?.FTO;
+  if (!req.permissions?.isExecutive && !['Supervisor', 'Director'].includes(role)) {
+    return res.status(403).json({ error: 'FTO Supervisor or Director authorization required.' });
+  }
+  next();
+}
+
+function requireFTOMembership(req, res, next) {
+  if (!req.permissions?.isFTO) {
+    return res.status(403).json({ error: 'Field Training Officer (FTO) membership required.' });
+  }
+  next();
+}
 
 // Employee self-service: view own training & certifications
 router.get('/my', verifyToken, requireEmployee, (req, res) => {
@@ -42,7 +57,7 @@ router.get('/my', verifyToken, requireEmployee, (req, res) => {
 });
 
 // FTO Dashboard & Statistics
-router.get('/dashboard', verifyBotOrToken, requireFTO, (req, res) => {
+router.get('/dashboard', verifyBotOrToken, requireFTOMembership, (req, res) => {
   try {
     const trainees = db.prepare(`
       SELECT tr.*, e.employee_id as emp_code, e.display_name as trainee_name, e.rank as trainee_rank,
@@ -96,7 +111,7 @@ router.get('/dashboard', verifyBotOrToken, requireFTO, (req, res) => {
 });
 
 // Create / Enroll Trainee
-router.post('/trainees', verifyBotOrToken, requireFTO, (req, res) => {
+router.post('/trainees', verifyBotOrToken, requireFTOManagement, (req, res) => {
   try {
     const { employeeId, ftoEmployeeId, stage = 'Phase 1', notes } = req.body;
     const trainee = db.prepare('SELECT * FROM employees WHERE id = ? OR employee_id = ? OR discord_id = ?').get(employeeId, employeeId, employeeId);
@@ -145,7 +160,7 @@ router.post('/trainees', verifyBotOrToken, requireFTO, (req, res) => {
 });
 
 // Assign / Reassign FTO to Trainee
-router.post('/assign', verifyBotOrToken, requireFTO, (req, res) => {
+router.post('/assign', verifyBotOrToken, requireFTOManagement, (req, res) => {
   try {
     const { recordId, traineeId, ftoId, notes } = req.body;
     const rec = recordId
@@ -177,7 +192,7 @@ router.post('/assign', verifyBotOrToken, requireFTO, (req, res) => {
 });
 
 // Log Training Session & Evaluation
-router.post('/sessions', verifyBotOrToken, requireFTO, (req, res) => {
+router.post('/sessions', verifyBotOrToken, requireFTOManagement, (req, res) => {
   try {
     const { traineeEmployeeId, trainingRecordId, sessionDate, topic, durationMinutes = 30, score, evaluationNotes, result = 'Pass' } = req.body;
     const trainee = db.prepare('SELECT * FROM employees WHERE id = ? OR employee_id = ? OR discord_id = ?')
@@ -235,7 +250,7 @@ router.post('/sessions', verifyBotOrToken, requireFTO, (req, res) => {
 });
 
 // Award Certification
-router.post('/certifications', verifyBotOrToken, requireFTO, (req, res) => {
+router.post('/certifications', verifyBotOrToken, requireFTOManagement, (req, res) => {
   try {
     const { employeeId, certificationName, expiresAt, notes } = req.body;
     const emp = db.prepare('SELECT * FROM employees WHERE id = ? OR employee_id = ? OR discord_id = ?').get(employeeId, employeeId, employeeId);
@@ -273,7 +288,7 @@ router.post('/certifications', verifyBotOrToken, requireFTO, (req, res) => {
 });
 
 // Complete / Pass or Fail Training Record
-router.post('/complete', verifyBotOrToken, requireFTO, async (req, res) => {
+router.post('/complete', verifyBotOrToken, requireFTOManagement, async (req, res) => {
   try {
     const { recordId, traineeId, decision, promoteToJunior = true, notes } = req.body;
     if (!['Pass', 'Fail'].includes(decision)) {

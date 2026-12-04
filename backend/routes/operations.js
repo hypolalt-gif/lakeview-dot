@@ -4,7 +4,15 @@ const { generateId, sanitizeString } = require('../utils/security');
 const { logAudit, createNotification } = require('../utils/audit');
 const { enqueueAndDispatch } = require('../services/syncService');
 const { broadcast } = require('../services/realtime');
-const { verifyToken, verifyBotOrToken, optionalAuth, requireEmployee, requireManagement } = require('../middleware/auth');
+const {
+  verifyToken,
+  verifyBotOrToken,
+  optionalAuth,
+  requireEmployee,
+  requireManagement,
+  canAccessDivision,
+  canManageDivision
+} = require('../middleware/auth');
 
 const router = express.Router();
 
@@ -289,22 +297,52 @@ router.get('/documents', verifyToken, requireEmployee, (req, res) => {
       WHERE d.min_rank_level <= ?
       ORDER BY d.updated_at DESC
     `).all(rankLevel);
-    res.json(rows);
+    const isManagement = Boolean(req.permissions?.isManagement);
+    const isExecutive = Boolean(req.permissions?.isExecutive);
+    const visible = rows.filter((document) => {
+      const division = String(document.division_code || '').toUpperCase();
+      const category = String(document.category || '').toUpperCase();
+      const isOOSDocument = division === 'OOS' || category.includes('OOS');
+      const isFTODocument = division === 'FTO' || category.includes('FTO');
+      const hasDivisionAccess = !division || canAccessDivision(req.permissions, division);
+
+      if (isOOSDocument && !req.permissions?.isOOS) return false;
+      if (isFTODocument && !req.permissions?.isFTO) return false;
+      if (division && !hasDivisionAccess) return false;
+      if (!document.is_public && !isManagement && !isExecutive && (!division || !hasDivisionAccess)) return false;
+      return true;
+    });
+    res.json(visible);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-router.post('/documents', verifyToken, requireManagement, (req, res) => {
+router.post('/documents', verifyToken, (req, res) => {
   try {
     const { title, category = 'Policy', divisionCode, content, url, minRankLevel = 1, isPublic = false } = req.body;
     if (!title || !content) return res.status(400).json({ error: 'title and content are required' });
+    const code = divisionCode ? String(divisionCode).toUpperCase() : null;
+    if (code && !db.prepare('SELECT code FROM divisions WHERE code = ? AND is_active = 1').get(code)) {
+      return res.status(400).json({ error: 'Invalid division code.' });
+    }
+    if (code && !req.permissions?.isManagement && !canManageDivision(req.permissions, code)) {
+      return res.status(403).json({ error: `${code} Director or Management authorization required.` });
+    }
+    if (!code && !req.permissions?.isManagement && !req.permissions?.isExecutive) {
+      return res.status(403).json({ error: 'Department Management or Executive Board authorization required for department documents.' });
+    }
+    if ((code === 'OOS' || String(category).toUpperCase().includes('OOS')) &&
+      !req.permissions?.isOOSLead && !req.permissions?.isExecutive) {
+      return res.status(403).json({ error: 'OOS documents require OOS leadership or Executive Board authorization.' });
+    }
+    if (typeof isPublic !== 'boolean') return res.status(400).json({ error: 'isPublic must be a boolean.' });
 
     const docId = generateId('DOC');
     db.prepare(`
       INSERT INTO documents (doc_id, title, category, division_code, content, url, min_rank_level, author_id, is_public)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(docId, sanitizeString(title, 180), category, divisionCode || null, sanitizeString(content, 10000), sanitizeString(url || '', 500), Number(minRankLevel) || 1, req.employee?.id || null, isPublic ? 1 : 0);
+    `).run(docId, sanitizeString(title, 180), category, code, sanitizeString(content, 10000), sanitizeString(url || '', 500), Number(minRankLevel) || 1, req.employee?.id || null, isPublic ? 1 : 0);
 
     logAudit({
       actionType: 'DOCUMENT_CREATED',

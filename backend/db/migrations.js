@@ -676,11 +676,103 @@ function runMigrations(db) {
   addColumnIfMissing(db, 'audit_logs', 'details', 'TEXT');
 
   addColumnIfMissing(db, 'system_settings', 'category', "TEXT DEFAULT 'general'");
+  addColumnIfMissing(db, 'divisions', 'updated_at', 'TEXT');
   addColumnIfMissing(db, 'discord_role_mappings', 'category', "TEXT DEFAULT 'rank'");
   addColumnIfMissing(db, 'discord_role_mappings', 'rank_level', 'INTEGER DEFAULT 0');
   addColumnIfMissing(db, 'discord_channel_mappings', 'guild_id', 'TEXT');
   addColumnIfMissing(db, 'pending_sync_tasks', 'task_id', 'TEXT');
   addColumnIfMissing(db, 'pending_sync_tasks', 'completed_at', 'TEXT');
+
+  const permissionMigration = '003_independent_division_permissions';
+  const permissionMigrationApplied = db.prepare('SELECT 1 FROM migrations WHERE name = ?').get(permissionMigration);
+  if (!permissionMigrationApplied) {
+    const applyPermissionMigration = db.transaction(() => {
+      const divisions = [
+        ['HOD', 'Heavy Operations Division', 'Heavy Operations Division membership and leadership.', 'Heavy Operations Leadership'],
+        ['FTO', 'Field Training Bureau', 'Field Training Bureau membership and leadership.', 'Field Training Leadership'],
+        ['OOS', 'Office of Operator Standards', 'Restricted investigations and accountability operations.', 'OOS Leadership'],
+        ['COD', 'Construction Operations Division', 'Construction operations and work-zone safety.', 'Construction Operations Leadership'],
+        ['DCC', 'DOT Communications Center', 'Coordinates department communications, dispatch, and operational information flow.', 'Communications Center Leadership'],
+        ['CCD', 'Community Coordination Division', 'Community outreach and cross-department coordination.', 'Community Coordination Leadership']
+      ];
+      const insertDivision = db.prepare(`
+        INSERT OR IGNORE INTO divisions (code, name, description, leadership_text, config_json)
+        VALUES (?, ?, ?, ?, '{}')
+      `);
+      for (const division of divisions) insertDivision.run(...division);
+
+      db.prepare(`UPDATE rank_definitions SET is_management = 0 WHERE name = 'Field Supervisor'`).run();
+      db.prepare(`UPDATE employees SET is_management = 0 WHERE rank = 'Field Supervisor'`).run();
+
+      const insertMembership = db.prepare(`
+        INSERT OR IGNORE INTO employee_division_memberships
+          (employee_id, division_code, role_in_division, is_primary)
+        VALUES (?, ?, ?, ?)
+      `);
+      const validDivisions = new Set(divisions.map(([code]) => code));
+      const employees = db.prepare(`
+        SELECT e.id, e.division, e.is_oos, e.oos_role, e.is_fto, e.is_management,
+               COALESCE(r.is_management, 0) AS rank_is_management,
+               COALESCE(r.is_executive, 0) AS rank_is_executive
+        FROM employees e
+        LEFT JOIN rank_definitions r ON r.name = e.rank
+        WHERE e.employee_id != 'SYS'
+      `).all();
+      for (const employee of employees) {
+        const primaryDivision = String(employee.division || '').toUpperCase();
+        const isManagementRank = employee.is_management || employee.rank_is_management || employee.rank_is_executive;
+        if (validDivisions.has(primaryDivision) && !isManagementRank) {
+          insertMembership.run(employee.id, primaryDivision, 'Member', 1);
+        }
+        if (employee.is_fto && primaryDivision !== 'FTO') {
+          insertMembership.run(employee.id, 'FTO', 'Member', 0);
+        }
+        if (employee.is_oos || primaryDivision === 'OOS') {
+          const supervisory = ['Supervisory Agent', 'Supervisor', 'Lead Agent', 'Department Oversight']
+            .includes(employee.oos_role);
+          insertMembership.run(employee.id, 'OOS', supervisory ? 'Supervisor' : 'Member', primaryDivision === 'OOS' ? 1 : 0);
+          if (supervisory) {
+            db.prepare(`
+              UPDATE employee_division_memberships
+              SET role_in_division = 'Supervisor'
+              WHERE employee_id = ? AND division_code = 'OOS' AND role_in_division = 'Member'
+            `).run(employee.id);
+          }
+        }
+      }
+
+      const roleMappings = [
+        ['HOD', process.env.ROLE_HOD || '', 'division', 'Heavy Operations Division membership'],
+        ['FTO', process.env.ROLE_FTO || '', 'division', 'Field Training Bureau membership'],
+        ['OOS', process.env.OOS_ROLE_ID || '', 'division', 'Office of Operator Standards membership'],
+        ['COD', process.env.ROLE_COD || '', 'division', 'Construction Operations Division membership'],
+        ['DCC', process.env.ROLE_DCC || '', 'division', 'DOT Communications Center membership'],
+        ['CCD', process.env.ROLE_CCD || '', 'division', 'Community Coordination Division membership']
+      ];
+      const insertRoleMapping = db.prepare(`
+        INSERT OR IGNORE INTO discord_role_mappings (name, role_id, category, rank_level, description)
+        VALUES (?, ?, ?, 0, ?)
+      `);
+      for (const mapping of roleMappings) insertRoleMapping.run(...mapping);
+
+      const clockSetting = db.prepare(`SELECT value FROM system_settings WHERE key = 'clock_in_eligibility'`).get();
+      if (clockSetting) {
+        try {
+          const config = JSON.parse(clockSetting.value);
+          if (Array.isArray(config.allowedDivisions) && !config.allowedDivisions.includes('DCC')) {
+            config.allowedDivisions.push('DCC');
+            db.prepare(`UPDATE system_settings SET value = ?, updated_at = CURRENT_TIMESTAMP WHERE key = 'clock_in_eligibility'`)
+              .run(JSON.stringify(config));
+          }
+        } catch {
+          // Keep administrator-provided malformed settings untouched for explicit repair.
+        }
+      }
+
+      db.prepare('INSERT INTO migrations (name) VALUES (?)').run(permissionMigration);
+    });
+    applyPermissionMigration();
+  }
 
   // Indexes using verified column names
   db.exec(`

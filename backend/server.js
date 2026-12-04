@@ -1,5 +1,22 @@
 const path = require('path');
 require('dotenv').config({ path: path.resolve(__dirname, '.env') });
+const { isConfiguredInternalApiKey } = require('./utils/internalApiKey');
+
+if (require.main === module) {
+  if (!isConfiguredInternalApiKey(process.env.INTERNAL_API_KEY)) {
+    console.error('Configuration error: set the same strong INTERNAL_API_KEY (at least 32 characters) in backend/.env and bot/.env.');
+    process.exit(1);
+  }
+  if (process.env.NODE_ENV === 'production' && !process.env.CORS_ORIGIN) {
+    console.error('Configuration error: CORS_ORIGIN must list the allowed website origins in production.');
+    process.exit(1);
+  }
+  if (process.env.NODE_ENV === 'production' && !process.env.BOT_API_URL) {
+    console.error('Configuration error: BOT_API_URL must point to the deployed bot sync service in production.');
+    process.exit(1);
+  }
+}
+
 const http = require('http');
 const express = require('express');
 const cors = require('cors');
@@ -14,8 +31,14 @@ const { closeAbandonedSessions } = require('./routes/attendance');
 const app = express();
 const PORT = process.env.PORT || 3001;
 
+const allowedOrigins = process.env.CORS_ORIGIN
+  ? process.env.CORS_ORIGIN.split(',').map((origin) => origin.trim()).filter(Boolean)
+  : ['http://localhost:5173'];
+
 app.use(cors({
-  origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',') : true,
+  origin(origin, callback) {
+    callback(null, !origin || allowedOrigins.includes(origin));
+  },
   credentials: true
 }));
 app.use(helmet({ contentSecurityPolicy: false }));

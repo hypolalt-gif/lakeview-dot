@@ -5,8 +5,38 @@ const db = require('../database');
 const { hashPassword, verifyPassword, generateId, sanitizeString } = require('../utils/security');
 const { logAudit } = require('../utils/audit');
 const { verifyToken, verifyBotOrToken, computePermissions, loadActorByUserId } = require('../middleware/auth');
+const { serializeEmployee } = require('../utils/employeeVisibility');
 
 const router = express.Router();
+
+function validateDiscordOAuthConfig(env = process.env) {
+  const clientId = typeof env.DISCORD_CLIENT_ID === 'string' ? env.DISCORD_CLIENT_ID.trim() : '';
+  const clientSecret = typeof env.DISCORD_CLIENT_SECRET === 'string' ? env.DISCORD_CLIENT_SECRET.trim() : '';
+  const redirectValue = typeof env.DISCORD_REDIRECT_URI === 'string' ? env.DISCORD_REDIRECT_URI.trim() : '';
+  if (!clientId || !clientSecret || !redirectValue) {
+    return { ok: false, error: 'Discord OAuth requires DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, and DISCORD_REDIRECT_URI.' };
+  }
+  if (!/^\d{15,22}$/.test(clientId)) {
+    return { ok: false, error: 'DISCORD_CLIENT_ID must be a Discord application ID.' };
+  }
+
+  try {
+    const redirect = new URL(redirectValue);
+    const isLocalHttp = redirect.protocol === 'http:' &&
+      ['localhost', '127.0.0.1', '[::1]'].includes(redirect.hostname);
+    if (
+      (!isLocalHttp && redirect.protocol !== 'https:') ||
+      redirect.username ||
+      redirect.password ||
+      redirect.hash
+    ) {
+      return { ok: false, error: 'DISCORD_REDIRECT_URI must be an HTTPS URL (or localhost HTTP during development), without credentials or a fragment.' };
+    }
+    return { ok: true, clientId, clientSecret, redirectUri: redirect.toString() };
+  } catch {
+    return { ok: false, error: 'DISCORD_REDIRECT_URI must be a valid absolute URL.' };
+  }
+}
 
 function issueToken(user, employee) {
   return jwt.sign(
@@ -30,7 +60,7 @@ router.get('/setup-status', (req, res) => {
   res.json({
     needsInitialSetup: directorCount === 0,
     totalUsers,
-    discordOAuthConfigured: Boolean(process.env.DISCORD_CLIENT_ID && process.env.DISCORD_CLIENT_SECRET)
+    discordOAuthConfigured: validateDiscordOAuthConfig().ok
   });
 });
 
@@ -103,7 +133,7 @@ router.post('/setup-director', (req, res) => {
 
     const token = issueToken(user, employee);
     const permissions = computePermissions(user, employee);
-    res.json({ token, user, employee, permissions });
+    res.json({ token, user, employee: serializeEmployee(employee, 'executive'), permissions });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -139,7 +169,12 @@ router.post('/login', (req, res) => {
       details: { method: 'password' }
     });
 
-    res.json({ token, user: actor.user, employee: actor.employee, permissions: actor.permissions });
+    res.json({
+      token,
+      user: actor.user,
+      employee: serializeEmployee(actor.employee, actor.permissions.isExecutive ? 'executive' : 'self'),
+      permissions: actor.permissions
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -214,7 +249,12 @@ router.post('/exchange-code', (req, res) => {
       details: { method: 'bot-code' }
     });
 
-    res.json({ token, user: actor.user, employee: actor.employee, permissions: actor.permissions });
+    res.json({
+      token,
+      user: actor.user,
+      employee: serializeEmployee(actor.employee, actor.permissions.isExecutive ? 'executive' : 'self'),
+      permissions: actor.permissions
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -224,35 +264,47 @@ router.post('/exchange-code', (req, res) => {
 router.post('/discord-callback', async (req, res) => {
   try {
     const { code, redirectUri } = req.body;
-    if (!code) return res.status(400).json({ error: 'Missing code' });
-    if (!process.env.DISCORD_CLIENT_SECRET) {
-      return res.status(400).json({ error: 'Discord OAuth2 Client Secret is not configured on the backend. Use /login in Discord or local credentials.' });
+    const oauthConfig = validateDiscordOAuthConfig();
+    if (!oauthConfig.ok) {
+      return res.status(503).json({ error: 'Discord OAuth is not fully configured on the backend.' });
     }
-
-    let baseUrl = redirectUri || process.env.FRONTEND_URL || 'http://localhost:5173';
-    if (!baseUrl.endsWith('/')) baseUrl = `${baseUrl}/`;
+    if (typeof code !== 'string' || !code.trim() || code.length > 2048) {
+      return res.status(400).json({ error: 'A valid Discord OAuth code is required.' });
+    }
+    let requestedRedirectUri;
+    try {
+      requestedRedirectUri = new URL(redirectUri).toString();
+    } catch {
+      return res.status(400).json({ error: 'The Discord redirect URI is invalid.' });
+    }
+    if (requestedRedirectUri !== oauthConfig.redirectUri) {
+      return res.status(400).json({ error: 'The Discord redirect URI does not match the backend configuration.' });
+    }
 
     const tokenRes = await fetch('https://discord.com/api/oauth2/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
-        client_id: process.env.DISCORD_CLIENT_ID,
-        client_secret: process.env.DISCORD_CLIENT_SECRET,
+        client_id: oauthConfig.clientId,
+        client_secret: oauthConfig.clientSecret,
         grant_type: 'authorization_code',
         code,
-        redirect_uri: baseUrl
+        redirect_uri: oauthConfig.redirectUri
       })
     });
 
-    const tokenData = await tokenRes.json();
-    if (!tokenData.access_token) {
-      return res.status(400).json({ error: 'Failed to exchange Discord OAuth code', details: tokenData });
+    const tokenData = await tokenRes.json().catch(() => ({}));
+    if (!tokenRes.ok || !tokenData.access_token) {
+      return res.status(401).json({ error: 'Discord rejected the OAuth code.' });
     }
 
     const userRes = await fetch('https://discord.com/api/users/@me', {
       headers: { Authorization: `Bearer ${tokenData.access_token}` }
     });
-    const userData = await userRes.json();
+    const userData = await userRes.json().catch(() => ({}));
+    if (!userRes.ok || !/^\d{15,22}$/.test(String(userData.id || '')) || !userData.username) {
+      return res.status(401).json({ error: 'Discord user authentication failed.' });
+    }
 
     let user = db.prepare('SELECT * FROM users WHERE discord_id = ?').get(userData.id);
     if (!user) {
@@ -283,7 +335,12 @@ router.post('/discord-callback', async (req, res) => {
       details: { method: 'discord-oauth2' }
     });
 
-    res.json({ token, user: actor.user, employee: actor.employee, permissions: actor.permissions });
+    res.json({
+      token,
+      user: actor.user,
+      employee: serializeEmployee(actor.employee, actor.permissions.isExecutive ? 'executive' : 'self'),
+      permissions: actor.permissions
+    });
   } catch (err) {
     console.error('Auth error:', err);
     res.status(500).json({ error: 'Authentication failed' });
@@ -321,7 +378,12 @@ router.post('/link-discord', verifyToken, (req, res) => {
       source: 'website'
     });
 
-    res.json({ success: true, user: actor.user, employee: actor.employee, permissions: actor.permissions });
+    res.json({
+      success: true,
+      user: actor.user,
+      employee: serializeEmployee(actor.employee, actor.permissions.isExecutive ? 'executive' : 'self'),
+      permissions: actor.permissions
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -359,9 +421,10 @@ router.post('/set-credentials', verifyToken, (req, res) => {
 router.get('/me', verifyToken, (req, res) => {
   res.json({
     user: req.user,
-    employee: req.employee,
+    employee: serializeEmployee(req.employee, req.permissions?.isExecutive ? 'executive' : 'self'),
     permissions: req.permissions
   });
 });
 
 module.exports = router;
+module.exports.validateDiscordOAuthConfig = validateDiscordOAuthConfig;

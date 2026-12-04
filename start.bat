@@ -3,6 +3,7 @@ setlocal
 title Lakeview DOT Launcher
 set "ROOT=%~dp0"
 cd /d "%ROOT%" || goto :failed
+if not defined MAIN_WEBSITE_URL set "MAIN_WEBSITE_URL=https://lakeview-dot-sage.vercel.app/"
 
 echo.
 echo ========================================
@@ -40,12 +41,11 @@ if not exist "%ROOT%frontend\node_modules\vite\package.json" (
   goto :failed
 )
 
-powershell -NoProfile -Command "foreach ($port in 3001,3002,5173) { if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) { exit 1 } }"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%scripts\restart-local-services.ps1"
 if errorlevel 1 (
   echo.
-  echo ERROR: A default LKDOT port is already in use.
-  echo Close the terminal running that service, or free ports 3001, 3002, and 5173.
-  echo No existing processes were stopped.
+  echo ERROR: Could not safely restart the LKDOT services.
+  echo Ports occupied by unrecognized processes were left untouched.
   goto :failed
 )
 
@@ -60,10 +60,12 @@ start "LKDOT Website" /D "%ROOT%frontend" cmd /k "npm run dev"
 
 timeout /t 3 /nobreak >nul
 start "" "http://localhost:5173"
+if defined MAIN_WEBSITE_URL start "" "%MAIN_WEBSITE_URL%"
 
 echo.
 echo All local services were launched in separate terminal windows.
 echo Website: http://localhost:5173
+if defined MAIN_WEBSITE_URL echo Main website: %MAIN_WEBSITE_URL%
 echo Backend: http://localhost:3001
 echo Bot sync health: http://localhost:3002/health
 echo.

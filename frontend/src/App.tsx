@@ -4,7 +4,7 @@ import {
   FileText, FolderLock, GraduationCap, LayoutDashboard, LogOut, Menu, Moon,
   PieChart, Settings, Shield, Sun, Truck, User, Users, X, BarChart3, Megaphone
 } from 'lucide-react';
-import { api, API_URL, formatDateTime, getRedirectUri, type AuthState } from './lib/api';
+import { api, API_URL, formatDateTime, getDiscordAvatarUrl, getRedirectUri, type AuthState } from './lib/api';
 import { type PublicPageKey, PublicPortal } from './pages/PublicPortal';
 import { EmployeePortal, type EmployeeTab } from './pages/EmployeePortal';
 import { ManagementPortal, type ManagementTab } from './pages/ManagementPortal';
@@ -21,6 +21,8 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const [auth, setAuth] = useState<AuthState | null>(null);
+  const [failedDiscordAvatarUrl, setFailedDiscordAvatarUrl] = useState<string | null>(null);
+  const discordAvatarUrl = getDiscordAvatarUrl(auth?.user);
   const [notifications, setNotifications] = useState<any[]>([]);
   const [notifOpen, setNotifOpen] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
@@ -121,6 +123,7 @@ export default function App() {
 
   const unreadCount = notifications.filter(n => !n.is_read).length;
   const p = auth?.permissions;
+  const memberDivisions = (p?.divisions || []).filter(code => code !== 'OOS');
 
   const employeeNav: Array<{ key: EmployeeTab; label: string; icon: any }> = [
     { key: 'dashboard', label: 'Employee Dashboard', icon: LayoutDashboard },
@@ -140,8 +143,6 @@ export default function App() {
     { key: 'mgmt_attendance', label: 'Attendance & Corrections', icon: Clock },
     { key: 'mgmt_loa', label: 'LOA Reviews', icon: Calendar },
     { key: 'mgmt_roadwork', label: 'Roadwork Approvals', icon: Construction },
-    ...(p?.isFTO ? [{ key: 'fto' as ManagementTab, label: 'FTO Training Bureau', icon: GraduationCap }] : []),
-    { key: 'divisions_hub', label: 'Divisions (HOD/CCD/COD)', icon: Building2 },
     { key: 'fleet', label: 'Fleet Management', icon: Truck },
     { key: 'scheduling', label: 'Scheduling & Tasks', icon: Activity },
     { key: 'announcements_docs', label: 'Announcements & Docs', icon: Megaphone },
@@ -158,7 +159,7 @@ export default function App() {
   // ==================== AUTHENTICATED PORTAL SHELL ====================
   if (mode === 'portal' && auth) {
     const isEmployeeTab = ['dashboard', 'profile', 'attendance', 'assignments', 'training', 'loa', 'roadwork', 'complaints'].includes(portalTab);
-    const isMgmtTab = ['mgmt_dashboard', 'employees', 'applications', 'mgmt_attendance', 'mgmt_loa', 'mgmt_roadwork', 'fto', 'divisions_hub', 'fleet', 'scheduling', 'announcements_docs', 'analytics'].includes(portalTab);
+    const isMgmtTab = ['mgmt_dashboard', 'employees', 'applications', 'mgmt_attendance', 'mgmt_loa', 'mgmt_roadwork', 'fleet', 'scheduling', 'announcements_docs', 'analytics'].includes(portalTab);
     const isExecTab = ['exec_dashboard', 'audit_logs', 'reports', 'system_config'].includes(portalTab);
 
     return (
@@ -209,6 +210,26 @@ export default function App() {
                     </button>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {(memberDivisions.length > 0 || p?.isExecutive) && (
+              <div>
+                <p className="px-2.5 mb-1.5 text-[10px] font-bold uppercase tracking-widest text-sky-400">Division Access</p>
+                {p?.isFTO && (
+                  <button
+                    onClick={() => { setPortalTab('fto'); setSidebarOpen(false); }}
+                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded font-medium transition ${portalTab === 'fto' ? 'bg-sky-700 text-white font-semibold' : 'text-slate-300 hover:bg-slate-800'}`}
+                  >
+                    <GraduationCap size={15} /> FTO Training Bureau
+                  </button>
+                )}
+                <button
+                  onClick={() => { setPortalTab('divisions_hub'); setSidebarOpen(false); }}
+                  className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded font-medium transition ${portalTab === 'divisions_hub' ? 'bg-sky-700 text-white font-semibold' : 'text-slate-300 hover:bg-slate-800'}`}
+                >
+                  <Building2 size={15} /> Division Dashboard
+                </button>
               </div>
             )}
 
@@ -313,9 +334,21 @@ export default function App() {
                 {darkMode ? <Sun size={16} /> : <Moon size={16} />}
               </button>
 
-              <div className="text-right hidden md:block">
-                <p className="text-xs font-bold leading-tight">{auth.employee?.display_name || auth.user?.discord_username || auth.user?.username}</p>
-                <p className="text-[10px] text-slate-500">{auth.employee?.rank || 'User Account'}</p>
+              <div className="flex items-center gap-2">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-200 text-slate-500 dark:bg-slate-700 dark:text-slate-300">
+                  {discordAvatarUrl && discordAvatarUrl !== failedDiscordAvatarUrl ? (
+                    <img
+                      src={discordAvatarUrl}
+                      alt=""
+                      className="h-full w-full rounded-full object-cover"
+                      onError={() => setFailedDiscordAvatarUrl(discordAvatarUrl)}
+                    />
+                  ) : <User size={16} aria-hidden="true" />}
+                </span>
+                <div className="text-right hidden md:block">
+                  <p className="text-xs font-bold leading-tight">{auth.employee?.display_name || auth.user?.discord_username || auth.user?.username}</p>
+                  <p className="text-[10px] text-slate-500">{auth.employee?.rank || 'User Account'}</p>
+                </div>
               </div>
             </div>
           </header>
@@ -326,6 +359,12 @@ export default function App() {
             )}
             {isMgmtTab && p?.isManagement && (
               <ManagementPortal tab={portalTab as ManagementTab} auth={auth} refreshSignal={refreshSignal} />
+            )}
+            {portalTab === 'fto' && p?.isFTO && (
+              <ManagementPortal tab="fto" auth={auth} refreshSignal={refreshSignal} />
+            )}
+            {portalTab === 'divisions_hub' && (memberDivisions.length > 0 || p?.isExecutive) && (
+              <ManagementPortal tab="divisions_hub" auth={auth} refreshSignal={refreshSignal} />
             )}
             {portalTab === 'oos_portal' && p?.isOOS && (
               <OOSPortal auth={auth} refreshSignal={refreshSignal} />

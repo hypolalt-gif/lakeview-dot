@@ -3,6 +3,7 @@ const db = require('../database');
 const { generateId } = require('../utils/security');
 const { logAudit, createNotification } = require('../utils/audit');
 const { getRoleMappingMap, getChannelMappingMap, getSetting } = require('./settingsService');
+const { isConfiguredInternalApiKey } = require('../utils/internalApiKey');
 
 const BOT_API_URL = process.env.BOT_API_URL || 'http://localhost:3002';
 const INTERNAL_KEY = process.env.INTERNAL_API_KEY;
@@ -17,8 +18,8 @@ function buildSyncContext() {
 }
 
 async function dispatchToBot(taskType, payload) {
-  if (!INTERNAL_KEY) {
-    throw new Error('INTERNAL_API_KEY must be configured in backend/.env for Discord synchronization.');
+  if (!isConfiguredInternalApiKey(INTERNAL_KEY)) {
+    throw new Error('A strong INTERNAL_API_KEY must be configured in backend/.env and bot/.env for Discord synchronization.');
   }
 
   const context = buildSyncContext();

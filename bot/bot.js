@@ -2,13 +2,32 @@ const path = require('path');
 require('dotenv').config({ path: path.resolve(__dirname, '.env') });
 
 const { Client, GatewayIntentBits, REST, Routes, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, SlashCommandBuilder } = require('discord.js');
-const { apiFor, API_URL } = require('./apiClient');
+const { apiFor, API_URL, isConfiguredInternalApiKey } = require('./apiClient');
 const { buildMainCommands, buildOosCommand } = require('./commands/registry');
 const { dispatchCommand } = require('./handlers/commandDispatcher');
 const { handleAutomaticCommand } = require('./handlers/automaticCommands');
 const { handlePanelButton, handleModalSubmit } = require('./handlers/panels');
-const { createSyncServer } = require('./handlers/syncServer');
+const {
+  createSyncServer,
+  reconcileDiscordMember,
+  reconcileAllRoleAssignments
+} = require('./handlers/syncServer');
 const { speakInChannel, playWelcome, leaveChannel } = require('./handlers/voiceHandler');
+
+if (require.main === module) {
+  if (!isConfiguredInternalApiKey()) {
+    console.error('Configuration error: set the same strong INTERNAL_API_KEY (at least 32 characters) in bot/.env and backend/.env.');
+    process.exit(1);
+  }
+  if (!process.env.DISCORD_TOKEN) {
+    console.error('Configuration error: DISCORD_TOKEN must be set in bot/.env.');
+    process.exit(1);
+  }
+  if (process.env.NODE_ENV === 'production' && !process.env.API_URL) {
+    console.error('Configuration error: API_URL must point to the deployed backend in production.');
+    process.exit(1);
+  }
+}
 
 let welcomeEnabled = true;
 
@@ -24,7 +43,41 @@ const client = new Client({
 
 const BOT_PORT = process.env.BOT_PORT || 3002;
 const syncApp = createSyncServer(client);
-syncApp.listen(BOT_PORT, () => console.log(`🤖 Bot Sync API listening on port ${BOT_PORT} (Backend: ${API_URL})`));
+if (require.main === module) {
+  syncApp.listen(BOT_PORT, () => console.log(`🤖 Bot Sync API listening on port ${BOT_PORT} (Backend: ${API_URL})`));
+}
+
+const roleReconciliationQueue = new Set();
+
+function queueRoleReconciliation(discordId) {
+  if (roleReconciliationQueue.has(discordId)) return;
+  roleReconciliationQueue.add(discordId);
+  setTimeout(() => {
+    reconcileDiscordMember(client, discordId)
+      .catch((error) => console.error('Discord permission reconciliation failed:', error.message))
+      .finally(() => roleReconciliationQueue.delete(discordId));
+  }, 750);
+}
+
+function rolesChanged(previous, next) {
+  if (previous.roles.cache.size !== next.roles.cache.size) return true;
+  for (const roleId of previous.roles.cache.keys()) {
+    if (!next.roles.cache.has(roleId)) return true;
+  }
+  return false;
+}
+
+client.on('guildMemberUpdate', (previous, next) => {
+  const managedGuildIds = new Set([process.env.DISCORD_GUILD_ID, process.env.OOS_GUILD_ID].filter(Boolean));
+  if (managedGuildIds.has(next.guild.id) && rolesChanged(previous, next)) {
+    queueRoleReconciliation(next.id);
+  }
+});
+
+client.on('guildMemberAdd', (member) => {
+  const managedGuildIds = new Set([process.env.DISCORD_GUILD_ID, process.env.OOS_GUILD_ID].filter(Boolean));
+  if (managedGuildIds.has(member.guild.id)) queueRoleReconciliation(member.id);
+});
 
 client.once('ready', async () => {
   console.log(`✅ Discord Bot logged in as ${client.user.tag}!`);
@@ -122,6 +175,14 @@ client.once('ready', async () => {
       reply: async (payload) => {
         if (typeof payload === 'string') return message.reply(payload);
         const { ephemeral, ...clean } = payload;
+        if (ephemeral) {
+          try {
+            await message.author.send(clean);
+            return message.reply('🔐 I sent your login code in a private message.');
+          } catch {
+            return message.reply('❌ I could not send a private message. Enable DMs and run `.login` again.');
+          }
+        }
         return message.reply(clean);
       },
       renderShiftPanel: (targetId, shiftType, targetName) => renderShiftPanelMessage(message, targetId, shiftType, targetName)
@@ -150,6 +211,14 @@ client.once('ready', async () => {
 
   updateRoleCounts();
   setInterval(updateRoleCounts, 5 * 60 * 1000);
+  reconcileAllRoleAssignments(client).catch((err) => {
+    console.error('Initial Discord permission reconciliation failed:', err.message);
+  });
+  setInterval(() => {
+    reconcileAllRoleAssignments(client).catch((err) => {
+      console.error('Scheduled Discord permission reconciliation failed:', err.message);
+    });
+  }, 30 * 60 * 1000);
 
   setInterval(async () => {
     try {
@@ -241,8 +310,8 @@ client.on('interactionCreate', async (interaction) => {
   } catch (err) { console.error('Interaction error:', err); }
 });
 
-async function buildShiftPanelPayload(targetId, shiftType, targetName, canAdmin) {
-  const res = await apiFor().get(`/api/shifts/${targetId}/${shiftType}`);
+async function buildShiftPanelPayload(targetId, shiftType, targetName, canAdmin, actorDiscordId) {
+  const res = await apiFor(actorDiscordId).get(`/api/shifts/${targetId}/${shiftType}`);
   const data = res.data;
   const embed = new EmbedBuilder().setTitle(targetName ? `Shift Management: @${targetName}` : 'Shift Management').setColor(0x2f3136).addFields({ name: '📋 All Time Information', value: `**Shift Count:** ${data.shiftCount}\n**Total Duration:** ${formatDuration(data.totalSeconds)}\n**Average Duration:** ${formatDuration(data.averageSeconds)}`, inline: false });
   let statusField = '';
@@ -275,7 +344,7 @@ function formatDuration(seconds) {
 async function renderShiftPanelInteraction(interaction, targetId, shiftType, targetName = null, isUpdate = false) {
   try {
     const canAdmin = interaction.member?.roles?.cache?.has(process.env.ROLE_MANAGEMENT);
-    const payload = await buildShiftPanelPayload(targetId, shiftType, targetName, canAdmin);
+    const payload = await buildShiftPanelPayload(targetId, shiftType, targetName, canAdmin, interaction.user.id);
     if (isUpdate) return interaction.update(payload);
     return interaction.editReply(payload);
   } catch (err) {
@@ -288,9 +357,11 @@ async function renderShiftPanelInteraction(interaction, targetId, shiftType, tar
 async function renderShiftPanelMessage(message, targetId, shiftType, targetName = null) {
   try {
     const canAdmin = message.member?.roles?.cache?.has(process.env.ROLE_MANAGEMENT);
-    const payload = await buildShiftPanelPayload(targetId, shiftType, targetName, canAdmin);
+    const payload = await buildShiftPanelPayload(targetId, shiftType, targetName, canAdmin, message.author.id);
     return message.reply(payload);
   } catch (err) { return message.reply(`❌ ${err.response?.data?.error || 'Failed to load shift data.'}`); }
 }
 
-if (process.env.DISCORD_TOKEN) client.login(process.env.DISCORD_TOKEN).catch((err) => console.error('❌ Discord login failed:', err.message));
+if (require.main === module) {
+  client.login(process.env.DISCORD_TOKEN).catch((err) => console.error('❌ Discord login failed:', err.message));
+}

@@ -8,7 +8,8 @@ const {
   verifyToken,
   verifyBotOrToken,
   requireEmployee,
-  requireManagement
+  requireManagement,
+  requireInternalOrManagement
 } = require('../middleware/auth');
 
 const router = express.Router();
@@ -225,21 +226,35 @@ router.post('/action', verifyBotOrToken, async (req, res) => {
 });
 
 // Check for expired LOAs (Called by Bot scheduler)
-router.get('/check-expired', (req, res) => {
+router.get('/check-expired', verifyBotOrToken, requireInternalOrManagement, (req, res) => {
   try {
-    const expired = db.prepare(`
-      SELECT l.id, l.request_id, e.id as emp_db_id, e.discord_id, e.display_name
-      FROM loa_requests l
-      JOIN employees e ON l.employee_id = e.id
-      WHERE l.status = 'Approved' AND date(l.expected_return) <= date('now')
-    `).all();
+    const expired = db.transaction(() => {
+      const due = db.prepare(`
+        SELECT l.id, l.request_id, e.id as emp_db_id, e.discord_id, e.display_name
+        FROM loa_requests l
+        JOIN employees e ON l.employee_id = e.id
+        WHERE l.status = 'Approved' AND date(l.expected_return) <= date('now')
+      `).all();
+      const updateLoa = db.prepare(`
+        UPDATE loa_requests
+        SET status = 'Completed', actual_return = CURRENT_TIMESTAMP
+        WHERE id = ? AND status = 'Approved'
+      `);
+      const restoreEmp = db.prepare(`
+        UPDATE employees SET status = 'Active', updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND status = 'LOA'
+      `);
+      const processed = [];
 
-    const updateLoa = db.prepare(`UPDATE loa_requests SET status = 'Completed', actual_return = CURRENT_TIMESTAMP WHERE id = ?`);
-    const restoreEmp = db.prepare(`UPDATE employees SET status = 'Active', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'LOA'`);
+      for (const loa of due) {
+        if (updateLoa.run(loa.id).changes === 0) continue;
+        restoreEmp.run(loa.emp_db_id);
+        processed.push(loa);
+      }
+      return processed;
+    })();
 
     for (const loa of expired) {
-      updateLoa.run(loa.id);
-      restoreEmp.run(loa.emp_db_id);
       logAudit({
         actionType: 'LOA_EXPIRED_AUTO_RETURN',
         actorName: 'System',

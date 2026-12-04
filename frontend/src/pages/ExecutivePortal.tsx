@@ -4,6 +4,12 @@ import { api, API_URL, type AuthState, formatDateTime } from '../lib/api';
 import { AlertBanner, LoadingBlock, SimpleBarChart, StatCard, StatusBadge } from '../components/UI';
 
 export type ExecutiveTab = 'exec_dashboard' | 'audit_logs' | 'reports' | 'system_config';
+type RankPermissionRow = {
+  name: string;
+  is_management: number;
+  is_executive: number;
+  can_clock_in: number;
+};
 
 export function ExecutivePortal({ tab, auth, refreshSignal }: { tab: ExecutiveTab; auth: AuthState; refreshSignal: number }) {
   const [overview, setOverview] = useState<any>(null);
@@ -56,6 +62,22 @@ export function ExecutivePortal({ tab, auth, refreshSignal }: { tab: ExecutiveTa
     });
     setMsg({ type: 'success', text: `Saved Discord role mapping for ${r.name}.` });
     loadData();
+  }
+
+  async function saveRankPermissions(rank: RankPermissionRow, field: 'isManagement' | 'isExecutive' | 'canClockIn', checked: boolean) {
+    const values = {
+      rank: rank.name,
+      isManagement: field === 'isManagement' ? checked : Boolean(rank.is_management),
+      isExecutive: field === 'isExecutive' ? checked : Boolean(rank.is_executive),
+      canClockIn: field === 'canClockIn' ? checked : Boolean(rank.can_clock_in)
+    };
+    try {
+      await api.put('/api/executive/config/rank-permissions', values);
+      setMsg({ type: 'success', text: `Updated permissions for ${rank.name}.` });
+      loadData();
+    } catch (err: any) {
+      setMsg({ type: 'error', text: err.response?.data?.error || 'Failed to update rank permissions.' });
+    }
   }
 
   async function saveChannelMapping(ch: any, newChannelId: string, newGuildId: string) {
@@ -119,8 +141,8 @@ export function ExecutivePortal({ tab, auth, refreshSignal }: { tab: ExecutiveTa
             <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
               <StatCard label="Employees" value={analytics?.department?.totalEmployees ?? 0} />
               <StatCard label="On Duty Now" value={analytics?.department?.onDutyEmployees ?? 0} accent="emerald" />
-              <StatCard label="OOS Open Cases" value={analytics?.oos?.openCases ?? 0} accent="rose" />
-              <StatCard label="Pending Approvals" value={analytics?.oos?.pendingApprovals ?? 0} accent="orange" />
+              <StatCard label="OOS Open Cases" value={analytics?.oos ? analytics.oos.openCases : 'Restricted'} accent="rose" />
+              <StatCard label="Pending Approvals" value={analytics?.oos ? analytics.oos.pendingApprovals : 'Restricted'} accent="orange" />
               <StatCard label="DB Size" value={`${overview?.systemHealth?.dbSizeKb ?? 0} KB`} icon={Database} accent="blue" />
             </div>
 
@@ -250,6 +272,30 @@ export function ExecutivePortal({ tab, auth, refreshSignal }: { tab: ExecutiveTa
                 <button onClick={saveEligibility} className="px-4 py-2 bg-orange-600 text-white font-bold rounded">Save Eligibility Policy</button>
               </div>
             )}
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-3 text-xs">
+              <h3 className="font-bold text-sm">Rank Permission Configuration</h3>
+              <p className="text-slate-500">These settings control backend authorization. Executive ranks also receive Management access; Field Supervisor cannot be configured as Management.</p>
+              <div className="space-y-2">
+                {(config.ranks || []).map((rank: RankPermissionRow) => (
+                  <div key={rank.name} className="grid md:grid-cols-[1fr_auto_auto_auto] gap-3 items-center border-b border-slate-100 dark:border-slate-800 pb-2">
+                    <span className="font-semibold">{rank.name}</span>
+                    <label className="flex items-center gap-1.5">
+                      <input type="checkbox" checked={Boolean(rank.is_management)} disabled={rank.name === 'Field Supervisor' || Boolean(rank.is_executive)} onChange={e => saveRankPermissions(rank, 'isManagement', e.target.checked)} />
+                      Management
+                    </label>
+                    <label className="flex items-center gap-1.5">
+                      <input type="checkbox" checked={Boolean(rank.is_executive)} onChange={e => saveRankPermissions(rank, 'isExecutive', e.target.checked)} />
+                      Executive
+                    </label>
+                    <label className="flex items-center gap-1.5">
+                      <input type="checkbox" checked={Boolean(rank.can_clock_in)} onChange={e => saveRankPermissions(rank, 'canClockIn', e.target.checked)} />
+                      Can clock in
+                    </label>
+                  </div>
+                ))}
+              </div>
+            </div>
 
             {/* Discord Role & Channel Mappings */}
             <div className="grid lg:grid-cols-2 gap-6 text-xs">

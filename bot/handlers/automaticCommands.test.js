@@ -35,12 +35,41 @@ test('divisions embed uses the configured channel mention and blue styling', () 
   assert.equal(embed.footer.text, 'Lakeview City Roleplay — Department of Transportation');
 });
 
+test('divisions embed resolves the actual channel ID by unique channel name when no ID is configured', () => {
+  const guild = {
+    channels: {
+      cache: new Map([['channel', {
+        id: '12345678901234567',
+        name: 'divisional-information',
+        isTextBased: () => true
+      }]])
+    }
+  };
+  const embed = buildDivisionsEmbed({}, guild).toJSON();
+
+  assert.match(embed.description, /<#12345678901234567>/);
+});
+
 test('training embed includes each configured recruitment channel', () => {
   const embed = buildTrainingEmbed(CONFIG).toJSON();
 
   assert.equal(embed.title, '🎓 Path to Junior Operator');
   for (const key of ['CHANNEL_APPLY_HERE', 'CHANNEL_CADET_NOTICES', 'CHANNEL_ROBLOX_GROUP', 'CHANNEL_PROBATIONARY_REQUEST']) {
     assert.ok(embed.description.includes(`<#${CONFIG[key]}>`));
+  }
+});
+
+test('training embed resolves configured channel names from the current guild', () => {
+  const names = ['apply-here', 'cadet-notices', 'roblox-group', 'probationary-request'];
+  const channels = new Map(names.map((name, index) => [name, {
+    id: `1234567890123457${index}`,
+    name,
+    isTextBased: () => true
+  }]));
+  const embed = buildTrainingEmbed({}, { channels: { cache: channels } }).toJSON();
+
+  for (const channel of channels.values()) {
+    assert.ok(embed.description.includes(`<#${channel.id}>`));
   }
 });
 

@@ -1,40 +1,201 @@
 const express = require('express');
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
-const { INTERNAL_KEY } = require('../apiClient');
+const { INTERNAL_KEY, apiFor, isConfiguredInternalApiKey, internalApiKeyMatches } = require('../apiClient');
+
+const DISCORD_ID_PATTERN = /^\d{15,22}$/;
+const RANKS = new Set([
+  'Probationary', 'Junior Operator', 'Operator', 'Senior Operator',
+  'Specialist', 'Crew Supervisor', 'Field Supervisor', 'Trial Management',
+  'Management', 'Executive', 'Chief of Operations', 'Deputy Director', 'Director'
+]);
+
+function isText(value, maxLength, allowEmpty = false) {
+  return typeof value === 'string' && value.length <= maxLength &&
+    (allowEmpty || value.trim().length > 0);
+}
+
+function validateSyncTask(taskType, payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+  const discordId = (value) => typeof value === 'string' && DISCORD_ID_PATTERN.test(value);
+  const optionalText = (value, maxLength) => value === undefined || value === null || isText(value, maxLength, true);
+
+  switch (taskType) {
+    case 'SYNC_RANK_ROLE':
+      return discordId(payload.discordId) && RANKS.has(payload.newRank) &&
+        (payload.oldRank == null || RANKS.has(payload.oldRank)) &&
+        optionalText(payload.displayName, 80) && optionalText(payload.reason, 1000);
+    case 'SYNC_LOA_ROLE':
+    case 'SYNC_DUTY_ROLE':
+      return discordId(payload.discordId) && typeof (taskType === 'SYNC_LOA_ROLE' ? payload.onLoa : payload.onDuty) === 'boolean' &&
+        optionalText(payload.displayName, 80) && optionalText(payload.requestId, 80);
+    case 'SYNC_PERMISSION_ROLES':
+      return discordId(payload.discordId);
+    case 'POST_LOA_REQUEST':
+      return discordId(payload.discordId) && isText(payload.requestId, 80) &&
+        isText(payload.displayName, 80) && isText(payload.reason, 1000) &&
+        isText(payload.startDate, 40) && isText(payload.expectedReturn, 40);
+    case 'POST_OOS_COMPLAINT':
+      return isText(payload.complaintId, 80) && optionalText(payload.caseId, 80) &&
+        isText(payload.name, 80) && isText(payload.category, 80) &&
+        isText(payload.subject, 160) && isText(payload.description, 3000);
+    case 'OOS_NOTIFICATION':
+      return isText(payload.title, 160) && isText(payload.message, 3000);
+    case 'POST_ANNOUNCEMENT':
+      return isText(payload.title, 200) && isText(payload.content, 4000) &&
+        optionalText(payload.authorName, 80) && optionalText(payload.divisionCode, 40);
+    case 'POST_ROADWORK_NOTICE':
+      return isText(payload.requestId, 80) && isText(payload.location, 160) &&
+        isText(payload.workType, 100) && optionalText(payload.description, 2000) &&
+        optionalText(payload.approvedBy, 80);
+    case 'POST_APPLICATION_ALERT':
+      return isText(payload.applicationId, 80) && isText(payload.username, 80) &&
+        isText(payload.type, 80) && (payload.discordId == null || discordId(payload.discordId));
+    case 'SYNC_APPLICATION_RESULT':
+      return discordId(payload.discordId) && isText(payload.applicationId, 80) &&
+        ['Accepted', 'Denied', 'Rejected'].includes(payload.decision) &&
+        (payload.assignRank == null || RANKS.has(payload.assignRank)) &&
+        optionalText(payload.notes, 1000);
+    case 'DM_EMPLOYEE':
+      return discordId(payload.discordId) && isText(payload.message, 2000) &&
+        optionalText(payload.title, 160);
+    default:
+      return false;
+  }
+}
+
+function validSyncContext(context) {
+  if (context == null) return true;
+  if (typeof context !== 'object' || Array.isArray(context)) return false;
+  if (context.guildId != null && !DISCORD_ID_PATTERN.test(String(context.guildId))) return false;
+  if (context.oosGuildId != null && !DISCORD_ID_PATTERN.test(String(context.oosGuildId))) return false;
+  return ['roles', 'channels'].every((key) =>
+    context[key] == null || (typeof context[key] === 'object' && !Array.isArray(context[key]))
+  );
+}
+
+function requireInternalKey(req, res, next) {
+  if (!isConfiguredInternalApiKey(INTERNAL_KEY)) {
+    return res.status(503).json({ error: 'Internal API authentication is not configured.' });
+  }
+  if (!internalApiKeyMatches(req.headers['x-internal-key'], INTERNAL_KEY)) {
+    return res.status(401).json({ error: 'Internal service authentication required.' });
+  }
+  next();
+}
+
+const warnedRoleMappings = new Set();
+
+function warnMissingMappings(names = []) {
+  for (const name of names) {
+    if (warnedRoleMappings.has(name)) continue;
+    warnedRoleMappings.add(name);
+    console.warn(`Discord role mapping "${name}" has no configured role ID; role reconciliation will skip it.`);
+  }
+}
+
+async function reconcileRoleGroup(client, discordId, group) {
+  if (!group.guildId) {
+    if (group.managedRoleIds.length || group.desiredRoleIds.length) {
+      console.warn('Discord role reconciliation skipped because a target guild ID is not configured.');
+    }
+    return;
+  }
+  if (!group.managedRoleIds.length && !group.desiredRoleIds.length) return;
+
+  const guild = client.guilds.cache.get(group.guildId) ||
+    await client.guilds.fetch(group.guildId).catch((error) => {
+      if (error.code === 10004) return null;
+      throw error;
+    });
+  if (!guild) {
+    console.warn('Discord role reconciliation skipped because a configured guild is unavailable.');
+    return;
+  }
+  const member = guild.members.cache.get(discordId) ||
+    await guild.members.fetch(discordId).catch((error) => {
+      if (error.code === 10007) return null;
+      throw error;
+    });
+  if (!member) return;
+
+  const existingManaged = group.managedRoleIds.filter((id) => guild.roles.cache.has(id));
+  const desired = group.desiredRoleIds.filter((id) => {
+    if (!guild.roles.cache.has(id)) {
+      console.warn('Discord role reconciliation skipped an unknown configured role.');
+      return false;
+    }
+    return true;
+  });
+  const toRemove = existingManaged.filter((id) => member.roles.cache.has(id) && !desired.includes(id));
+  const toAdd = desired.filter((id) => !member.roles.cache.has(id));
+  if (toRemove.length) await member.roles.remove(toRemove, 'Lakeview DOT permission reconciliation');
+  if (toAdd.length) await member.roles.add(toAdd, 'Lakeview DOT permission reconciliation');
+}
+
+async function reconcileDiscordMember(client, discordId) {
+  const response = await apiFor().get(`/api/roles/reconciliation/${discordId}`);
+  const state = response.data;
+  warnMissingMappings(state.missingRoleMappings);
+  for (const group of state.rolesByGuild || []) {
+    await reconcileRoleGroup(client, state.discordId, group);
+  }
+}
+
+async function reconcileAllRoleAssignments(client) {
+  const response = await apiFor().get('/api/roles/reconciliation');
+  warnMissingMappings(response.data.missingRoleMappings);
+  for (const state of response.data.members || []) {
+    for (const group of state.rolesByGuild || []) {
+      try {
+        await reconcileRoleGroup(client, state.discordId, group);
+      } catch (error) {
+        console.error('Discord permission reconciliation failed for a member:', error.message);
+      }
+    }
+  }
+}
 
 function createSyncServer(client) {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '64kb' }));
 
   // Legacy /send-oos-report compatibility
-  app.post('/send-oos-report', async (req, res) => {
+  app.post('/send-oos-report', requireInternalKey, async (req, res) => {
     const { complaintId, caseId, name, category, subject, description } = req.body;
+    if (!validateSyncTask('POST_OOS_COMPLAINT', { complaintId, caseId, name, category, subject, description })) {
+      return res.status(400).json({ error: 'Invalid OOS report payload.' });
+    }
     try {
       await handleOosComplaintPost(client, { complaintId, caseId, name, category, subject, description });
       res.json({ success: true });
     } catch (error) {
-      res.status(500).json({ error: error.message || 'Failed' });
+      console.error('Legacy OOS report delivery failed:', error.message);
+      res.status(500).json({ error: 'OOS report delivery failed.' });
     }
   });
 
   // Legacy /send-loa-request compatibility
-  app.post('/send-loa-request', async (req, res) => {
+  app.post('/send-loa-request', requireInternalKey, async (req, res) => {
     const { requestId, discordId, displayName, reason, startDate, expectedReturn } = req.body;
+    if (!validateSyncTask('POST_LOA_REQUEST', { requestId, discordId, displayName, reason, startDate, expectedReturn })) {
+      return res.status(400).json({ error: 'Invalid LOA request payload.' });
+    }
     try {
       await handleLoaPost(client, { requestId, discordId, displayName, reason, startDate, expectedReturn });
       res.json({ success: true });
     } catch (error) {
-      res.status(500).json({ error: error.message || 'Failed' });
+      console.error('Legacy LOA request delivery failed:', error.message);
+      res.status(500).json({ error: 'LOA request delivery failed.' });
     }
   });
 
   // Unified internal sync endpoint called by backend syncService
-  app.post('/internal/sync', async (req, res) => {
-    if (req.headers['x-internal-key'] !== INTERNAL_KEY) {
-      return res.status(403).json({ error: 'Invalid internal key' });
+  app.post('/internal/sync', requireInternalKey, async (req, res) => {
+    const { taskType, payload, context } = req.body || {};
+    if (!validateSyncTask(taskType, payload) || !validSyncContext(context)) {
+      return res.status(400).json({ error: 'Invalid sync task payload.' });
     }
 
-    const { taskType, payload, context } = req.body;
     const guildId = context?.guildId || process.env.DISCORD_GUILD_ID;
     const rolesMap = context?.roles || {};
     const channelsMap = context?.channels || {};
@@ -103,6 +264,8 @@ function createSyncServer(client) {
         } else {
           if (member.roles.cache.has(dutyRoleId)) await member.roles.remove(dutyRoleId);
         }
+      } else if (taskType === 'SYNC_PERMISSION_ROLES') {
+        await reconcileDiscordMember(client, payload.discordId);
       } else if (taskType === 'POST_LOA_REQUEST') {
         const loaChannelId = channelsMap['CHANNEL_LOA']?.channelId || process.env.CHANNEL_LOA || '1493397185952485498';
         const mgmtRoleId = rolesMap['Management'] || process.env.ROLE_MANAGEMENT || '1532925152206000279';
@@ -195,7 +358,7 @@ function createSyncServer(client) {
       res.json({ success: true });
     } catch (err) {
       console.error(`Sync task ${taskType} error:`, err.message);
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ error: 'Discord synchronization failed.' });
     }
   });
 
@@ -226,9 +389,12 @@ async function handleOosComplaintPost(client, { complaintId, caseId, name, categ
 
   await forumChannel.threads.create({
     name: `Report | ${subject}`.slice(0, 95),
-    message: { content: roleId ? `<@&${roleId}>` : undefined, embeds: [reportEmbed], components: [claimRow] }
+    message: { content: roleId ? `<@&${roleId}>` : undefined, embeds: [reportEmbed], components: [claimRow], allowedMentions: { roles: roleId ? [roleId] : [], parse: [] } }
   });
-  await logChannel.send({ content: `${roleId ? `<@&${roleId}> ` : ''}New report (${complaintId}) by **${name}** regarding **${subject}**.` });
+  await logChannel.send({
+    content: `${roleId ? `<@&${roleId}> ` : ''}New report (${complaintId}) by **${name}** regarding **${subject}**.`,
+    allowedMentions: { roles: roleId ? [roleId] : [], parse: [] }
+  });
 }
 
 async function handleLoaPost(client, { requestId, discordId, displayName, reason, startDate, expectedReturn }, chanId, mgmtRoleId) {
@@ -246,7 +412,18 @@ async function handleLoaPost(client, { requestId, discordId, displayName, reason
     new ButtonBuilder().setCustomId(`loa|decline|${requestId}|${discordId}`).setLabel('Decline').setStyle(ButtonStyle.Danger)
   );
 
-  await loaChannel.send({ content: mgmtRoleId ? `<@&${mgmtRoleId}>` : undefined, embeds: [embed], components: [row] });
+  await loaChannel.send({
+    content: mgmtRoleId ? `<@&${mgmtRoleId}>` : undefined,
+    embeds: [embed],
+    components: [row],
+    allowedMentions: { users: [discordId], roles: mgmtRoleId ? [mgmtRoleId] : [], parse: [] }
+  });
 }
 
-module.exports = { createSyncServer };
+module.exports = {
+  createSyncServer,
+  validateSyncTask,
+  validSyncContext,
+  reconcileDiscordMember,
+  reconcileAllRoleAssignments
+};

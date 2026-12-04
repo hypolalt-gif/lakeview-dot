@@ -3,6 +3,8 @@ import { AlertTriangle, FileText, FolderOpen, Gavel, Lock, Plus, Shield } from '
 import { api, type AuthState, formatDateOnly, formatDateTime } from '../lib/api';
 import { AlertBanner, LoadingBlock, Modal, StatCard, StatusBadge } from '../components/UI';
 
+type OOSInvestigator = { id: number; display_name: string };
+
 export function OOSPortal({ auth, refreshSignal }: { auth: AuthState; refreshSignal: number }) {
   const [subTab, setSubTab] = useState<'overview' | 'complaints' | 'cases' | 'disciplinary'>('overview');
   const [dashboard, setDashboard] = useState<any>(null);
@@ -32,7 +34,9 @@ export function OOSPortal({ auth, refreshSignal }: { auth: AuthState; refreshSig
         api.get('/api/oos/dashboard').then(r => r.data),
         api.get('/api/complaints').then(r => r.data),
         api.get('/api/oos/cases').then(r => r.data),
-        api.get('/api/oos/disciplinary').then(r => r.data),
+        auth.permissions.canReviewOOS
+          ? api.get('/api/oos/disciplinary').then(r => r.data)
+          : Promise.resolve([]),
         api.get('/api/employees').then(r => r.data)
       ]);
       setDashboard(d);
@@ -75,6 +79,9 @@ export function OOSPortal({ auth, refreshSignal }: { auth: AuthState; refreshSig
     }
   }
 
+  const visibleTabs: Array<'overview' | 'complaints' | 'cases' | 'disciplinary'> = ['overview', 'complaints', 'cases'];
+  if (auth.permissions.canReviewOOS) visibleTabs.push('disciplinary');
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -83,7 +90,7 @@ export function OOSPortal({ auth, refreshSignal }: { auth: AuthState; refreshSig
           <p className="text-xs text-slate-500">Isolated internal accountability, restricted evidence vault, and multi-stage disciplinary chain.</p>
         </div>
         <div className="flex flex-wrap gap-2 text-xs font-bold">
-          {(['overview', 'complaints', 'cases', 'disciplinary'] as const).map(t => (
+          {visibleTabs.map(t => (
             <button key={t} onClick={() => setSubTab(t)} className={`px-3.5 py-2 rounded capitalize ${subTab === t ? 'bg-purple-700 text-white' : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800'}`}>
               {t}
             </button>
@@ -107,7 +114,7 @@ export function OOSPortal({ auth, refreshSignal }: { auth: AuthState; refreshSig
 
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 text-xs space-y-2">
                 <h3 className="font-bold text-sm uppercase text-slate-500">Enforced Disciplinary Approval Chain</h3>
-                <p>1. Only <strong>OOS, Deputy Director, or Director</strong> may propose disciplinary actions.</p>
+                <p>1. Only <strong>OOS Supervisors, OOS Directors, or Executive Board</strong> may propose disciplinary actions.</p>
                 <p>2. Every proposal requires <strong>Secondary Supervisor Review</strong> — self-approval is strictly blocked on the backend.</p>
                 <p>3. Severe actions (<strong>Suspension, Demotion, Termination, Blacklist</strong>) additionally require <strong>Lead Agent / Deputy / Director Approval</strong> before execution.</p>
               </div>
@@ -135,7 +142,10 @@ export function OOSPortal({ auth, refreshSignal }: { auth: AuthState; refreshSig
           {subTab === 'cases' && (
             <div className="space-y-4">
               <div className="flex justify-end">
-                <button onClick={() => setNewCaseOpen(true)} className="px-4 py-2 bg-purple-700 text-white text-xs font-bold rounded flex items-center gap-1.5"><Plus size={14} /> Open New Case</button>
+                <div className="flex gap-2">
+                  {auth.permissions.canReviewOOS && <button onClick={() => setPropOpen(true)} className="px-4 py-2 bg-rose-600 text-white text-xs font-bold rounded flex items-center gap-1.5"><Gavel size={14} /> Propose Discipline</button>}
+                  <button onClick={() => setNewCaseOpen(true)} className="px-4 py-2 bg-purple-700 text-white text-xs font-bold rounded flex items-center gap-1.5"><Plus size={14} /> Open New Case</button>
+                </div>
               </div>
               <div className="space-y-3">
                 {cases.map(c => (
@@ -172,13 +182,13 @@ export function OOSPortal({ auth, refreshSignal }: { auth: AuthState; refreshSig
                       <p className="text-slate-600 dark:text-slate-300">Reason: {a.reason}</p>
                       <p className="text-slate-500">Proposed by: {a.proposed_by_name} {a.secondary_reviewer_name ? `• Secondary: ${a.secondary_reviewer_name}` : ''} {a.lead_agent_name ? `• Lead Agent: ${a.lead_agent_name}` : ''}</p>
                       <div className="flex flex-wrap gap-2 pt-1">
-                        {a.status === 'Pending Secondary Review' && !isProposer && (
+                        {auth.permissions.canReviewOOS && a.status === 'Pending Secondary Review' && !isProposer && (
                           <>
                             <button onClick={() => reviewDisciplinary(a.action_id, 'approve', 'secondary')} className="px-3 py-1 bg-emerald-600 text-white font-bold rounded">Approve (Secondary)</button>
                             <button onClick={() => reviewDisciplinary(a.action_id, 'reject', 'secondary')} className="px-3 py-1 bg-rose-600 text-white font-bold rounded">Reject</button>
                           </>
                         )}
-                        {a.status === 'Pending Lead Agent Approval' && auth.permissions.isOOSLead && !isProposer && (
+                        {a.status === 'Pending Lead Agent Approval' && auth.permissions.canLeadOOS && !isProposer && (
                           <>
                             <button onClick={() => reviewDisciplinary(a.action_id, 'approve', 'lead')} className="px-3 py-1 bg-purple-700 text-white font-bold rounded">Final Lead Agent Approval</button>
                             <button onClick={() => reviewDisciplinary(a.action_id, 'reject', 'lead')} className="px-3 py-1 bg-rose-600 text-white font-bold rounded">Reject</button>
@@ -210,20 +220,32 @@ export function OOSPortal({ auth, refreshSignal }: { auth: AuthState; refreshSig
             </div>
 
             <div className="grid md:grid-cols-2 gap-3">
+              {auth.permissions.canReviewOOS || !caseDetail.oosCase.assigned_agent_id ? (
               <div className="p-3 rounded border border-slate-200 dark:border-slate-800 space-y-2">
-                <p className="font-bold uppercase text-slate-500">Assign Investigator</p>
+                <p className="font-bold uppercase text-slate-500">{auth.permissions.canReviewOOS ? 'Assign Investigator' : 'Claim Case'}</p>
                 <div className="flex gap-2">
                   <select value={assignInv} onChange={e => setAssignInv(e.target.value)} className="flex-1 p-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
                     <option value="">Select Investigator...</option>
-                    {(dashboard?.investigators || []).map((inv: any) => <option key={inv.id} value={inv.id}>{inv.display_name}</option>)}
+                    {(dashboard?.investigators || [])
+                      .filter((inv: OOSInvestigator) => auth.permissions.canReviewOOS || inv.id === auth.employee?.id)
+                      .map((inv: OOSInvestigator) => <option key={inv.id} value={inv.id}>{inv.display_name}</option>)}
                   </select>
-                  <button onClick={async () => { await api.post(`/api/oos/cases/${caseDetail.oosCase.case_id}/assign`, { investigatorId: assignInv }); openCase(caseDetail.oosCase.case_id); loadAll(); }} className="px-3 py-1.5 bg-purple-700 text-white font-bold rounded">Assign</button>
+                  <button onClick={async () => {
+                    try {
+                      await api.post(`/api/oos/cases/${caseDetail.oosCase.case_id}/assign`, { investigatorId: assignInv || undefined });
+                      await openCase(caseDetail.oosCase.case_id);
+                      loadAll();
+                    } catch (err: any) {
+                      setMsg({ type: 'error', text: err.response?.data?.error || 'Could not assign this case.' });
+                    }
+                  }} className="px-3 py-1.5 bg-purple-700 text-white font-bold rounded">{auth.permissions.canReviewOOS ? 'Assign' : 'Claim'}</button>
                 </div>
               </div>
+              ) : null}
               <div className="p-3 rounded border border-slate-200 dark:border-slate-800 space-y-2">
-                <p className="font-bold uppercase text-slate-500">Case Status</p>
-                <div className="flex flex-wrap gap-1.5">
-                  {['Under Investigation', 'Completed', 'Dismissed'].map(st => (
+              <p className="font-bold uppercase text-slate-500">Case Status</p>
+              <div className="flex flex-wrap gap-1.5">
+                {(auth.permissions.canReviewOOS ? ['Under Investigation', 'Completed', 'Dismissed'] : ['Under Investigation']).map(st => (
                     <button key={st} onClick={async () => { await api.patch(`/api/oos/cases/${caseDetail.oosCase.case_id}`, { status: st }); openCase(caseDetail.oosCase.case_id); loadAll(); }} className="px-2.5 py-1 bg-slate-900 text-white rounded font-semibold">{st}</button>
                   ))}
                 </div>

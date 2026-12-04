@@ -20,7 +20,23 @@ const CASE_STATUSES = [
   'Dismissed'
 ];
 
-// All OOS routes strictly require OOS / Deputy / Director authorization
+function canReviewAllCases(req) {
+  return Boolean(req.permissions?.canReviewOOS);
+}
+
+function canAccessCase(req, oosCase) {
+  return canReviewAllCases(req) || !oosCase.assigned_agent_id ||
+    oosCase.assigned_agent_id === req.employee?.id;
+}
+
+function requireCaseAccess(req, res, oosCase) {
+  if (!canAccessCase(req, oosCase)) {
+    res.status(403).json({ error: 'This case is assigned to another investigator.' });
+    return false;
+  }
+  return true;
+}
+
 router.use(verifyBotOrToken, requireOOS);
 
 // OOS Dashboard Summary
@@ -55,6 +71,26 @@ router.get('/dashboard', (req, res) => {
   }
 });
 
+router.get('/audit', (req, res) => {
+  try {
+    if (!req.permissions?.canReviewOOS) {
+      return res.status(403).json({ error: 'OOS supervisory authorization required.' });
+    }
+    const logs = db.prepare(`
+      SELECT id, action_type, actor_name, related_record_id, details, created_at
+      FROM audit_logs
+      WHERE action_type LIKE 'OOS%'
+         OR action_type LIKE 'DISCIPLINARY%'
+         OR action_type = 'COMPLAINT_SUBMITTED'
+      ORDER BY id DESC
+      LIMIT 200
+    `).all();
+    res.json(logs);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // List OOS Cases
 router.get('/cases', (req, res) => {
   try {
@@ -74,6 +110,10 @@ router.get('/cases', (req, res) => {
     if (status) {
       sql += ` AND o.status = ?`;
       params.push(status);
+    }
+    if (!canReviewAllCases(req)) {
+      sql += ` AND (o.assigned_agent_id = ? OR o.assigned_agent_id IS NULL)`;
+      params.push(req.employee?.id || -1);
     }
     sql += ` ORDER BY o.created_at DESC`;
     res.json(db.prepare(sql).all(...params));
@@ -139,6 +179,7 @@ router.get('/cases/:caseId', (req, res) => {
     `).get(req.params.caseId, req.params.caseId);
 
     if (!oosCase) return res.status(404).json({ error: 'OOS case not found' });
+    if (!requireCaseAccess(req, res, oosCase)) return;
 
     const evidence = db.prepare(`
       SELECT ev.*, e.display_name as added_by_name
@@ -178,9 +219,10 @@ router.get('/cases/:caseId', (req, res) => {
 // Assign investigator to Case
 router.post('/cases/:caseId/assign', (req, res) => {
   try {
-    const { investigatorId } = req.body;
+    const investigatorId = req.body.investigatorId || req.employee?.id;
     const oosCase = db.prepare('SELECT * FROM oos_cases WHERE case_id = ? OR id = ?').get(req.params.caseId, req.params.caseId);
     if (!oosCase) return res.status(404).json({ error: 'Case not found' });
+    if (!requireCaseAccess(req, res, oosCase)) return;
 
     const inv = db.prepare(`
       SELECT e.* FROM employees e
@@ -194,6 +236,9 @@ router.post('/cases/:caseId/assign', (req, res) => {
         )
     `).get(investigatorId, investigatorId, investigatorId);
     if (!inv) return res.status(404).json({ error: 'Active OOS investigator not found' });
+    if (!canReviewAllCases(req) && inv.id !== req.employee?.id) {
+      return res.status(403).json({ error: 'Investigators may only claim cases for themselves.' });
+    }
 
     db.prepare(`
       UPDATE oos_cases
@@ -237,9 +282,14 @@ router.patch('/cases/:caseId', (req, res) => {
     const { status, summary, findings, outcome } = req.body;
     const oosCase = db.prepare('SELECT * FROM oos_cases WHERE case_id = ? OR id = ?').get(req.params.caseId, req.params.caseId);
     if (!oosCase) return res.status(404).json({ error: 'Case not found' });
+    if (!requireCaseAccess(req, res, oosCase)) return;
 
     if (status && !CASE_STATUSES.includes(status)) {
       return res.status(400).json({ error: `Invalid status. Allowed: ${CASE_STATUSES.join(', ')}` });
+    }
+    if (['Completed', 'Dismissed', 'Awaiting Supervisor Review', 'Awaiting Lead Agent Approval'].includes(status) &&
+      !canReviewAllCases(req)) {
+      return res.status(403).json({ error: 'OOS supervisory authorization is required for case review and closure.' });
     }
 
     const isClosed = status === 'Completed' || status === 'Dismissed';
@@ -281,6 +331,7 @@ router.post('/cases/:caseId/evidence', (req, res) => {
   try {
     const oosCase = db.prepare('SELECT * FROM oos_cases WHERE case_id = ? OR id = ?').get(req.params.caseId, req.params.caseId);
     if (!oosCase) return res.status(404).json({ error: 'Case not found' });
+    if (!requireCaseAccess(req, res, oosCase)) return;
 
     const { evidenceType = 'Link', description, url, content, discordMessageLink } = req.body;
     if (!description && !url && !content) {
@@ -322,6 +373,7 @@ router.post('/cases/:caseId/reports', async (req, res) => {
   try {
     const oosCase = db.prepare('SELECT * FROM oos_cases WHERE case_id = ? OR id = ?').get(req.params.caseId, req.params.caseId);
     if (!oosCase) return res.status(404).json({ error: 'Case not found' });
+    if (!requireCaseAccess(req, res, oosCase)) return;
 
     const { findings, recommendation } = req.body;
     if (!findings) return res.status(400).json({ error: 'Findings are required' });
@@ -359,6 +411,9 @@ router.post('/cases/:caseId/reports', async (req, res) => {
 // List Disciplinary Actions (OOS / Deputy / Director)
 router.get('/disciplinary', (req, res) => {
   try {
+    if (!req.permissions?.canReviewOOS) {
+      return res.status(403).json({ error: 'OOS supervisory authorization required.' });
+    }
     const { status } = req.query;
     let sql = `
       SELECT d.*, o.case_id as case_code,
@@ -390,6 +445,9 @@ router.get('/disciplinary', (req, res) => {
 router.post('/disciplinary', async (req, res) => {
   try {
     if (!req.employee) return res.status(403).json({ error: 'Employee profile required to propose disciplinary action.' });
+    if (!req.permissions?.canReviewOOS) {
+      return res.status(403).json({ error: 'OOS supervisory authorization is required to propose disciplinary action.' });
+    }
 
     const { caseId, targetEmployeeId, actionType, reason, evidence } = req.body;
     if (!targetEmployeeId || !actionType || !reason) {
@@ -403,11 +461,18 @@ router.post('/disciplinary', async (req, res) => {
     let oosCase = null;
     if (caseId) {
       oosCase = db.prepare('SELECT * FROM oos_cases WHERE case_id = ? OR id = ?').get(caseId, caseId);
+      if (!oosCase) return res.status(404).json({ error: 'OOS case not found.' });
+      if (!requireCaseAccess(req, res, oosCase)) return;
     }
 
     const discSettings = getSetting('disciplinary_settings', {
+      availableActions: ['Verbal Warning', 'Written Warning', 'Strike', 'Suspension', 'Demotion', 'Termination', 'Blacklist'],
       severeActions: ['Blacklist', 'Termination', 'Demotion', 'Suspension']
     });
+    if (!Array.isArray(discSettings.availableActions) ||
+      !discSettings.availableActions.includes(actionType)) {
+      return res.status(400).json({ error: 'Invalid disciplinary action type.' });
+    }
     const severeList = discSettings.severeActions || ['Blacklist', 'Termination', 'Demotion', 'Suspension'];
     const isSevere = severeList.some(s => s.toLowerCase() === String(actionType).toLowerCase()) ? 1 : 0;
 
@@ -494,7 +559,7 @@ router.post('/disciplinary/:actionId/review', async (req, res) => {
       if (action.status !== 'Pending Secondary Review') {
         return res.status(400).json({ error: `Action is not awaiting secondary review (current: ${action.status}).` });
       }
-      if (!req.permissions?.isOOSSupervisor) {
+      if (!req.permissions?.canReviewOOS) {
         return res.status(403).json({ error: 'Secondary review requires OOS supervisory authorization.' });
       }
 
@@ -554,7 +619,7 @@ router.post('/disciplinary/:actionId/review', async (req, res) => {
       if (action.status !== 'Pending Lead Agent Approval') {
         return res.status(400).json({ error: `Action is not awaiting Lead Agent approval (current: ${action.status}).` });
       }
-      if (!req.permissions?.isOOSLead) {
+      if (!req.permissions?.canLeadOOS) {
         return res.status(403).json({ error: 'OOS Lead Agent or Department Oversight authorization is required for severe actions.' });
       }
 
@@ -632,13 +697,34 @@ async function finalizeDisciplinaryAction(action, approver, stage, notes, res, s
   } else if (typeLower.includes('demotion')) {
     const currentRank = db.prepare('SELECT level FROM rank_definitions WHERE name = ?').get(action.target_rank);
     if (currentRank && currentRank.level > 1) {
-      const lowerRank = db.prepare('SELECT name FROM rank_definitions WHERE level = ?').get(currentRank.level - 1);
+      const lowerRank = db.prepare('SELECT * FROM rank_definitions WHERE level = ?').get(currentRank.level - 1);
       if (lowerRank) {
-        db.prepare(`UPDATE employees SET rank = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(lowerRank.name, action.employee_id);
+        db.prepare(`
+          UPDATE employees
+          SET rank = ?, is_management = ?, is_executive = ?,
+              is_deputy = ?, is_director = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `).run(
+          lowerRank.name,
+          Number(Boolean(lowerRank.is_management)),
+          Number(Boolean(lowerRank.is_executive)),
+          Number(lowerRank.name === 'Deputy Director'),
+          Number(lowerRank.name === 'Director'),
+          action.employee_id
+        );
+        const target = db.prepare('SELECT user_id FROM employees WHERE id = ?').get(action.employee_id);
+        if (target?.user_id) {
+          db.prepare(`
+            UPDATE users
+            SET is_executive = ?, is_director = ?
+            WHERE id = ? AND is_admin = 0
+          `).run(Number(Boolean(lowerRank.is_executive)), Number(lowerRank.name === 'Director'), target.user_id);
+        }
         db.prepare(`INSERT INTO employee_ranks (employee_id, old_rank, new_rank, changed_by, reason) VALUES (?, ?, ?, ?, ?)`)
           .run(action.employee_id, action.target_rank, lowerRank.name, approver.id, `OOS Disciplinary (${action.action_id})`);
         if (action.target_discord_id) {
           await enqueueAndDispatch('SYNC_RANK_ROLE', { discordId: action.target_discord_id, oldRank: action.target_rank, newRank: lowerRank.name }).catch(() => {});
+          await enqueueAndDispatch('SYNC_PERMISSION_ROLES', { discordId: action.target_discord_id }).catch(() => {});
         }
       }
     }

@@ -7,7 +7,7 @@ function seedDefaults(db) {
     { name: 'Senior Operator', level: 4, roleId: process.env.ROLE_SENIOR_OPERATOR || '1481850605751369728', canClockIn: 1, isMgmt: 0, isExec: 0, color: '#2563eb', desc: 'Experienced operator mentoring junior staff.' },
     { name: 'Specialist', level: 5, roleId: process.env.ROLE_SPECIALIST || '1481850400146460814', canClockIn: 1, isMgmt: 0, isExec: 0, color: '#9333ea', desc: 'Specialized operations and equipment operator.' },
     { name: 'Crew Supervisor', level: 6, roleId: process.env.ROLE_CREW || '1481850246916083772', canClockIn: 1, isMgmt: 0, isExec: 0, color: '#0891b2', desc: 'Leads field crews during active shifts.' },
-    { name: 'Field Supervisor', level: 7, roleId: process.env.ROLE_FIELD || '1481850116817289216', canClockIn: 1, isMgmt: 1, isExec: 0, color: '#0284c7', desc: 'Supervises divisional field operations.' },
+    { name: 'Field Supervisor', level: 7, roleId: process.env.ROLE_FIELD || '1481850116817289216', canClockIn: 1, isMgmt: 0, isExec: 0, color: '#0284c7', desc: 'Supervises divisional field operations.' },
     { name: 'Trial Management', level: 8, roleId: process.env.ROLE_MANAGEMENT || '1532925152206000279', canClockIn: 1, isMgmt: 1, isExec: 0, color: '#d97706', desc: 'Probationary department manager.' },
     { name: 'Management', level: 9, roleId: process.env.ROLE_MANAGEMENT || '1532925152206000279', canClockIn: 1, isMgmt: 1, isExec: 0, color: '#b45309', desc: 'Department management and operations oversight.' },
     { name: 'Executive', level: 10, roleId: process.env.ROLE_EXECUTIVE || '1484290934383448146', canClockIn: 1, isMgmt: 1, isExec: 1, color: '#dc2626', desc: 'Executive command staff.' },
@@ -24,7 +24,7 @@ function seedDefaults(db) {
     insertRank.run(r.name, r.level, r.roleId, r.canClockIn, r.isMgmt, r.isExec, r.desc, r.color);
   }
 
-  // 2. Divisions (HOD, OOS, FTO, CCD, COD)
+  // 2. Divisions (HOD, FTO, OOS, COD, DCC, CCD)
   const divisions = [
     {
       code: 'HOD',
@@ -92,6 +92,16 @@ function seedDefaults(db) {
         allowedProcedures: 'Configurable by department leadership.',
         permissionsNote: 'Division leads can configure procedures and custom forms in System Config.'
       })
+    },
+    {
+      code: 'DCC',
+      name: 'DOT Communications Center',
+      description: 'Coordinates department communications, dispatch, and operational information flow.',
+      leadership: 'Communications Center Leadership',
+      logo: null,
+      config: JSON.stringify({
+        proceduresNote: 'Communications Center membership and leadership are independently assigned.'
+      })
     }
   ];
 
@@ -117,7 +127,11 @@ function seedDefaults(db) {
     { name: 'Probationary', id: process.env.ROLE_PROBATIONARY || '1479193210113888307', level: 1, cat: 'rank', desc: 'Probationary rank role' },
     { name: 'LOA', id: process.env.ROLE_LOA || '570254808804753429', level: 0, cat: 'status', desc: 'Leave of Absence role' },
     { name: 'OOS', id: process.env.OOS_ROLE_ID || '1511605460266913833', level: 0, cat: 'division', desc: 'OOS division/investigator role' },
-    { name: 'FTO', id: process.env.ROLE_FTO || '', level: 0, cat: 'division', desc: 'Field Training Officer role' }
+    { name: 'FTO', id: process.env.ROLE_FTO || '', level: 0, cat: 'division', desc: 'Field Training Bureau role' },
+    { name: 'HOD', id: process.env.ROLE_HOD || '', level: 0, cat: 'division', desc: 'Heavy Operations Division role' },
+    { name: 'COD', id: process.env.ROLE_COD || '', level: 0, cat: 'division', desc: 'Construction Operations Division role' },
+    { name: 'DCC', id: process.env.ROLE_DCC || '', level: 0, cat: 'division', desc: 'DOT Communications Center role' },
+    { name: 'CCD', id: process.env.ROLE_CCD || '', level: 0, cat: 'division', desc: 'Community Coordination Division role' }
   ];
 
   const insertRoleMap = db.prepare(`
@@ -128,7 +142,7 @@ function seedDefaults(db) {
     insertRoleMap.run(rm.name, rm.id, rm.cat, rm.level, rm.desc);
   }
   db.prepare(`UPDATE discord_role_mappings SET category = 'status' WHERE name IN ('On Duty', 'LOA')`).run();
-  db.prepare(`UPDATE discord_role_mappings SET category = 'division' WHERE name IN ('OOS', 'FTO')`).run();
+  db.prepare(`UPDATE discord_role_mappings SET category = 'division' WHERE name IN ('OOS', 'FTO', 'HOD', 'COD', 'DCC', 'CCD')`).run();
 
   // 4. Discord Channel Mappings
   const channelMappings = [
@@ -160,7 +174,7 @@ function seedDefaults(db) {
       key: 'clock_in_eligibility',
       value: JSON.stringify({
         allowedRanks: ['Junior Operator', 'Operator', 'Senior Operator', 'Specialist', 'Crew Supervisor', 'Field Supervisor', 'Trial Management', 'Management', 'Executive', 'Chief of Operations', 'Deputy Director', 'Director'],
-        allowedDivisions: ['HOD', 'OOS', 'FTO', 'CCD', 'COD'],
+        allowedDivisions: ['HOD', 'OOS', 'FTO', 'CCD', 'COD', 'DCC'],
         allowTrainees: false,
         blockOnLoa: true,
         blockSuspended: true,

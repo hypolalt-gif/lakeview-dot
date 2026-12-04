@@ -6,22 +6,43 @@ const db = require('../database');
 const { sanitizeString } = require('../utils/security');
 const { logAudit } = require('../utils/audit');
 const { getAllSettings, setSetting } = require('../services/settingsService');
-const { retrySyncTask, processDueSyncTasks } = require('../services/syncService');
-const { verifyToken, verifyBotOrToken, requireManagement, requireExecutive, requireDirector } = require('../middleware/auth');
+const { enqueueAndDispatch, retrySyncTask, processDueSyncTasks } = require('../services/syncService');
+const {
+  DIVISION_CODES,
+  verifyToken,
+  verifyBotOrToken,
+  requireManagement,
+  requireExecutive,
+  requireDirector
+} = require('../middleware/auth');
 
 const router = express.Router();
+
+function getOOSExclusion(req, alias = 'e') {
+  if (req.permissions?.isOOS) return '';
+  return `
+    AND COALESCE(${alias}.is_oos, 0) = 0
+    AND COALESCE(${alias}.division, '') != 'OOS'
+    AND NOT EXISTS (
+      SELECT 1 FROM employee_division_memberships oos_membership
+      WHERE oos_membership.employee_id = ${alias}.id
+        AND oos_membership.division_code = 'OOS'
+    )
+  `;
+}
 
 // ==================== ANALYTICS & STATISTICS (Real DB Data) ====================
 router.get('/analytics', verifyBotOrToken, requireManagement, (req, res) => {
   try {
     const { division, rank, startDate, endDate } = req.query;
 
-    let empFilter = `WHERE employee_id != 'SYS'`;
+    const oosExclusion = getOOSExclusion(req);
+    let empFilter = `WHERE e.employee_id != 'SYS' ${oosExclusion}`;
     const empParams = [];
     if (division) { empFilter += ` AND division = ?`; empParams.push(division); }
     if (rank) { empFilter += ` AND rank = ?`; empParams.push(rank); }
 
-    const employees = db.prepare(`SELECT * FROM employees ${empFilter}`).all(...empParams);
+    const employees = db.prepare(`SELECT e.* FROM employees e ${empFilter}`).all(...empParams);
     const totalEmployees = employees.length;
     const activeEmployees = employees.filter(e => e.status === 'Active').length;
     const inactiveEmployees = employees.filter(e => ['Inactive', 'Archived', 'Terminated', 'Blacklisted', 'Suspended'].includes(e.status)).length;
@@ -30,7 +51,7 @@ router.get('/analytics', verifyBotOrToken, requireManagement, (req, res) => {
     const totalHours = Number(employees.reduce((s, e) => s + (e.total_hours || 0), 0).toFixed(2));
 
     // Attendance trend (last 14 days)
-    let attWhere = `WHERE a.is_active = 0`;
+    let attWhere = `WHERE a.is_active = 0 ${oosExclusion}`;
     const attParams = [];
     if (startDate) { attWhere += ` AND date(a.clock_in) >= date(?)`; attParams.push(startDate); }
     if (endDate) { attWhere += ` AND date(a.clock_in) <= date(?)`; attParams.push(endDate); }
@@ -62,9 +83,9 @@ router.get('/analytics', verifyBotOrToken, requireManagement, (req, res) => {
              COUNT(*) as count,
              SUM(CASE WHEN is_on_duty = 1 THEN 1 ELSE 0 END) as on_duty,
              ROUND(SUM(COALESCE(total_hours, 0)), 2) as hours
-      FROM employees
-      WHERE employee_id != 'SYS'
-      GROUP BY division
+      FROM employees e
+      WHERE e.employee_id != 'SYS' ${oosExclusion}
+      GROUP BY e.division
     `).all();
 
     // Training stats
@@ -91,13 +112,13 @@ router.get('/analytics', verifyBotOrToken, requireManagement, (req, res) => {
     };
 
     // OOS aggregate counts ONLY (never expose restricted case contents to non-OOS management!)
-    const oosStats = {
+    const oosStats = req.permissions?.isOOS ? {
       openCases: db.prepare(`SELECT count(*) as c FROM oos_cases WHERE status NOT IN ('Completed', 'Dismissed')`).get().c,
       completedCases: db.prepare(`SELECT count(*) as c FROM oos_cases WHERE status = 'Completed'`).get().c,
       totalDisciplinary: db.prepare(`SELECT count(*) as c FROM disciplinary_actions WHERE status IN ('Approved', 'Executed')`).get().c,
       pendingApprovals: db.prepare(`SELECT count(*) as c FROM disciplinary_actions WHERE status IN ('Pending Secondary Review', 'Pending Lead Agent Approval')`).get().c,
       casesByCategory: db.prepare(`SELECT category, COUNT(*) as count FROM complaints GROUP BY category`).all()
-    };
+    } : null;
 
     res.json({
       department: { totalEmployees, activeEmployees, inactiveEmployees, loaEmployees, onDutyEmployees, totalHours },
@@ -116,10 +137,16 @@ router.get('/analytics', verifyBotOrToken, requireManagement, (req, res) => {
 // ==================== EXECUTIVE DASHBOARD & MANAGEMENT ACTIVITY ====================
 router.get('/overview', verifyBotOrToken, requireExecutive, (req, res) => {
   try {
+    const oosAuditFilter = req.permissions?.isOOS
+      ? ''
+      : `AND action_type NOT LIKE 'OOS%'
+         AND action_type NOT LIKE 'DISCIPLINARY%'
+         AND action_type != 'COMPLAINT_SUBMITTED'`;
     const managementActivity = db.prepare(`
       SELECT actor_name, action_type, COUNT(*) as count, MAX(created_at) as last_action
       FROM audit_logs
       WHERE action_type NOT IN ('USER_LOGIN')
+        ${oosAuditFilter}
       GROUP BY actor_name, action_type
       ORDER BY last_action DESC
       LIMIT 30
@@ -155,6 +182,11 @@ router.get('/audit-logs', verifyBotOrToken, requireExecutive, (req, res) => {
     const { actionType, source, q, limit = 150 } = req.query;
     let sql = `SELECT * FROM audit_logs WHERE 1=1`;
     const params = [];
+    if (!req.permissions?.isOOS) {
+      sql += ` AND action_type NOT LIKE 'OOS%'
+               AND action_type NOT LIKE 'DISCIPLINARY%'
+               AND action_type != 'COMPLAINT_SUBMITTED'`;
+    }
 
     if (actionType) { sql += ` AND action_type = ?`; params.push(actionType); }
     if (source) { sql += ` AND source = ?`; params.push(source); }
@@ -201,6 +233,22 @@ router.put('/config/setting', verifyBotOrToken, requireExecutive, (req, res) => 
   try {
     const { key, value, description, category } = req.body;
     if (!key) return res.status(400).json({ error: 'key is required' });
+    if (key === 'clock_in_eligibility') {
+      const config = typeof value === 'string' ? JSON.parse(value) : value;
+      const rankNames = new Set(db.prepare('SELECT name FROM rank_definitions').all().map((row) => row.name));
+      const valid = config && typeof config === 'object' && !Array.isArray(config) &&
+        Array.isArray(config.allowedRanks) && config.allowedRanks.every((rank) => rankNames.has(rank)) &&
+        Array.isArray(config.allowedDivisions) && config.allowedDivisions.every((code) => DIVISION_CODES.includes(code)) &&
+        ['allowTrainees', 'blockOnLoa', 'blockSuspended', 'requireCertification', 'requireApprovedAssignment']
+          .every((flag) => typeof config[flag] === 'boolean') &&
+        Number.isInteger(config.abandonedSessionMaxHours) &&
+        config.abandonedSessionMaxHours >= 1 && config.abandonedSessionMaxHours <= 72 &&
+        typeof config.requiredCertificationName === 'string' &&
+        config.requiredCertificationName.length <= 120;
+      if (!valid) {
+        return res.status(400).json({ error: 'Invalid clock_in_eligibility settings.' });
+      }
+    }
 
     const prev = db.prepare('SELECT value FROM system_settings WHERE key = ?').get(key)?.value || null;
     setSetting(key, value, req.employee?.display_name || 'Executive', description, category || 'general');
@@ -224,7 +272,26 @@ router.put('/config/setting', verifyBotOrToken, requireExecutive, (req, res) => 
 router.put('/config/role-mapping', verifyToken, requireExecutive, (req, res) => {
   try {
     const { name, roleId, category, rankLevel, description } = req.body;
-    if (!name) return res.status(400).json({ error: 'Role name is required' });
+    const mappingName = sanitizeString(name, 80);
+    const normalizedCategory = String(category || 'rank').toLowerCase();
+    const normalizedRoleId = String(roleId || '').trim();
+    if (!mappingName) return res.status(400).json({ error: 'Role name is required' });
+    if (!['rank', 'status', 'division'].includes(normalizedCategory)) {
+      return res.status(400).json({ error: 'category must be rank, status, or division.' });
+    }
+    if (normalizedRoleId && !/^\d{15,22}$/.test(normalizedRoleId)) {
+      return res.status(400).json({ error: 'roleId must be a Discord role ID or an empty string.' });
+    }
+    if (normalizedCategory === 'division' && !DIVISION_CODES.includes(mappingName)) {
+      return res.status(400).json({ error: 'Unknown division role mapping.' });
+    }
+    if (normalizedCategory === 'rank' && !db.prepare('SELECT 1 FROM rank_definitions WHERE name = ?').get(mappingName)) {
+      const aliases = new Set(['Crew', 'Field', 'Management', 'Executive']);
+      if (!aliases.has(mappingName)) return res.status(400).json({ error: 'Unknown rank role mapping.' });
+    }
+    if (rankLevel !== undefined && (!Number.isInteger(Number(rankLevel)) || Number(rankLevel) < 0)) {
+      return res.status(400).json({ error: 'rankLevel must be a non-negative integer.' });
+    }
 
     db.prepare(`
       INSERT INTO discord_role_mappings (name, role_id, category, rank_level, description, updated_at)
@@ -235,17 +302,78 @@ router.put('/config/role-mapping', verifyToken, requireExecutive, (req, res) => 
         rank_level = COALESCE(excluded.rank_level, discord_role_mappings.rank_level),
         description = COALESCE(excluded.description, discord_role_mappings.description),
         updated_at = CURRENT_TIMESTAMP
-    `).run(sanitizeString(name, 80), sanitizeString(roleId || '', 40), category || 'rank', Number(rankLevel || 0), description || null);
+    `).run(mappingName, normalizedRoleId, normalizedCategory, Number(rankLevel || 0), sanitizeString(description || '', 200));
 
     logAudit({
       actionType: 'DISCORD_ROLE_MAPPING_UPDATED',
       actorId: req.employee?.id || null,
       actorName: req.employee?.display_name || 'Executive',
-      relatedRecordId: name,
-      newValue: roleId,
+      relatedRecordId: mappingName,
+      newValue: normalizedRoleId || '[unconfigured]',
       source: 'website'
     });
 
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put('/config/rank-permissions', verifyToken, requireExecutive, (req, res) => {
+  try {
+    const { rank, isManagement, isExecutive, canClockIn } = req.body;
+    const rankRow = db.prepare('SELECT * FROM rank_definitions WHERE name = ?').get(rank);
+    if (!rankRow) return res.status(404).json({ error: 'Rank not found.' });
+    if ([isManagement, isExecutive, canClockIn].some((value) => typeof value !== 'boolean')) {
+      return res.status(400).json({ error: 'isManagement, isExecutive, and canClockIn must be booleans.' });
+    }
+    if (rank === 'Field Supervisor' && isManagement) {
+      return res.status(400).json({ error: 'Field Supervisor is a supervisor rank and cannot receive Management permissions.' });
+    }
+    if (['Director', 'Deputy Director'].includes(rank) && !isExecutive) {
+      return res.status(400).json({ error: `${rank} must retain Executive permissions.` });
+    }
+
+    const nextManagement = isExecutive || isManagement;
+    db.prepare(`
+      UPDATE rank_definitions
+      SET is_management = ?, is_executive = ?, can_clock_in = ?
+      WHERE name = ?
+    `).run(Number(nextManagement), Number(isExecutive), Number(canClockIn), rank);
+    db.prepare(`
+      UPDATE employees
+      SET is_management = ?, is_executive = ?, is_director = ?, is_deputy = ?,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE rank = ?
+    `).run(Number(nextManagement), Number(isExecutive), Number(rank === 'Director'), Number(rank === 'Deputy Director'), rank);
+    db.prepare(`
+      UPDATE users
+      SET is_executive = ?
+      WHERE is_admin = 0 AND is_director = 0
+        AND id IN (SELECT user_id FROM employees WHERE rank = ? AND user_id IS NOT NULL)
+    `).run(Number(isExecutive), rank);
+
+    const linkedEmployees = db.prepare('SELECT discord_id FROM employees WHERE rank = ? AND discord_id IS NOT NULL').all(rank);
+    for (const employee of linkedEmployees) {
+      enqueueAndDispatch('SYNC_PERMISSION_ROLES', { discordId: employee.discord_id }, {
+        actorId: req.employee?.id,
+        actorName: req.employee?.display_name || 'Executive Board'
+      }).catch((err) => console.error('Rank permission role sync enqueue failed:', err.message));
+    }
+
+    logAudit({
+      actionType: 'RANK_PERMISSIONS_UPDATED',
+      actorId: req.employee?.id || null,
+      actorName: req.employee?.display_name || 'Executive Board',
+      relatedRecordId: rank,
+      previousValue: {
+        isManagement: Boolean(rankRow.is_management),
+        isExecutive: Boolean(rankRow.is_executive),
+        canClockIn: Boolean(rankRow.can_clock_in)
+      },
+      newValue: { isManagement: nextManagement, isExecutive, canClockIn },
+      source: 'website'
+    });
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -307,11 +435,32 @@ router.get('/reports/export', verifyBotOrToken, requireExecutive, (req, res) => 
     const { type = 'employees', format = 'json' } = req.query;
     let rows = [];
     if (type === 'employees') {
-      rows = db.prepare(`SELECT employee_id, display_name, discord_username, roblox_username, callsign, rank, division, status, total_hours, weekly_hours, monthly_hours, join_date FROM employees WHERE employee_id != 'SYS'`).all();
+      rows = db.prepare(`
+        SELECT e.employee_id, e.display_name, e.discord_username, e.roblox_username, e.callsign,
+               e.rank, e.division, e.status, e.total_hours, e.weekly_hours, e.monthly_hours, e.join_date
+        FROM employees e
+        WHERE e.employee_id != 'SYS' ${getOOSExclusion(req)}
+      `).all();
     } else if (type === 'attendance') {
-      rows = db.prepare(`SELECT a.session_id, e.employee_id, e.display_name, a.shift_type, a.clock_in, a.clock_out, a.duration_minutes, a.status, a.source FROM attendance_sessions a JOIN employees e ON a.employee_id = e.id ORDER BY a.id DESC LIMIT 1000`).all();
+      rows = db.prepare(`
+        SELECT a.session_id, e.employee_id, e.display_name, a.shift_type, a.clock_in,
+               a.clock_out, a.duration_minutes, a.status, a.source
+        FROM attendance_sessions a
+        JOIN employees e ON a.employee_id = e.id
+        WHERE 1=1 ${getOOSExclusion(req)}
+        ORDER BY a.id DESC LIMIT 1000
+      `).all();
     } else if (type === 'audit') {
-      rows = db.prepare(`SELECT event_id, action_type, actor_name, related_record_id, previous_value, new_value, reason, source, created_at FROM audit_logs ORDER BY id DESC LIMIT 1000`).all();
+      const oosAuditFilter = req.permissions?.isOOS
+        ? ''
+        : `WHERE action_type NOT LIKE 'OOS%'
+           AND action_type NOT LIKE 'DISCIPLINARY%'
+           AND action_type != 'COMPLAINT_SUBMITTED'`;
+      rows = db.prepare(`
+        SELECT event_id, action_type, actor_name, related_record_id, previous_value, new_value, reason, source, created_at
+        FROM audit_logs ${oosAuditFilter}
+        ORDER BY id DESC LIMIT 1000
+      `).all();
     } else if (type === 'roadwork') {
       rows = db.prepare(`SELECT request_id, location, work_type, status, proposed_start, proposed_end, created_at FROM roadwork_requests ORDER BY created_at DESC`).all();
     } else if (type === 'applications') {

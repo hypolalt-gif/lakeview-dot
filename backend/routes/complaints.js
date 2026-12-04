@@ -5,6 +5,7 @@ const { logAudit, createNotification } = require('../utils/audit');
 const { enqueueAndDispatch } = require('../services/syncService');
 const { broadcast } = require('../services/realtime');
 const { optionalAuth, verifyToken, verifyBotOrToken, requireOOS } = require('../middleware/auth');
+const { isConfiguredInternalApiKey, internalApiKeyMatches } = require('../utils/internalApiKey');
 
 const router = express.Router();
 
@@ -112,7 +113,7 @@ function verifyBotOrTokenOptional() {
   const { INTERNAL_KEY, loadActorByDiscordId } = require('../middleware/auth');
   return (req, res, next) => {
     const internalKey = req.headers['x-internal-key'];
-    if (internalKey && internalKey === INTERNAL_KEY) {
+    if (isConfiguredInternalApiKey(INTERNAL_KEY) && internalApiKeyMatches(internalKey, INTERNAL_KEY)) {
       req.isBotRequest = true;
       const actorDiscordId = req.headers['x-actor-discord-id'] || req.body?.complainantDiscordId;
       const actor = actorDiscordId ? loadActorByDiscordId(actorDiscordId) : null;
@@ -168,8 +169,9 @@ router.get('/', verifyBotOrToken, requireOOS, (req, res) => {
       LEFT JOIN employees e ON c.subject_employee_id = e.id
       LEFT JOIN employees inv ON c.assigned_investigator_id = inv.id
       LEFT JOIN oos_cases o ON o.complaint_id = c.id
+      WHERE (? = 1 OR o.assigned_agent_id = ? OR o.assigned_agent_id IS NULL)
       ORDER BY c.created_at DESC
-    `).all();
+    `).all(req.permissions?.canReviewOOS ? 1 : 0, req.employee?.id || -1);
     res.json(rows);
   } catch (err) {
     res.status(500).json({ error: err.message });

@@ -600,7 +600,9 @@ async function dispatchCommand(ctx) {
           .setColor(0x991B1B)
           .addFields(
             { name: 'Department', value: `Employees: **${d.totalEmployees}** (Active: ${d.activeEmployees}, On Duty: ${d.onDutyEmployees}, LOA: ${d.loaEmployees})\nTotal Hours: **${d.totalHours}h**` },
-            { name: 'OOS & Accountability', value: `Open Cases: **${an.data.oos.openCases}** | Pending Discipline Approvals: **${an.data.oos.pendingApprovals}**` },
+            { name: 'OOS & Accountability', value: an.data.oos
+              ? `Open Cases: **${an.data.oos.openCases}** | Pending Discipline Approvals: **${an.data.oos.pendingApprovals}**`
+              : 'Restricted to authorized OOS members.' },
             { name: 'System Health & Sync', value: `Uptime: **${Math.floor(h.uptimeSeconds / 60)}m** | DB: **${h.dbSizeKb} KB**\nSync Queue — Completed: **${sync.completed}**, Failed/Retry: **${sync.failed}**` }
           );
         return reply({ embeds: [embed], ephemeral: true });

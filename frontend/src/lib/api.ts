@@ -8,6 +8,12 @@ export function getRedirectUri() {
   return import.meta.env.VITE_DISCORD_REDIRECT_URI || `${window.location.origin}/`;
 }
 
+export function getDiscordAvatarUrl(user?: { discord_id?: string | number | null; discord_avatar?: string | null } | null) {
+  if (!user?.discord_id || !user.discord_avatar) return null;
+  const extension = user.discord_avatar.startsWith('a_') ? 'gif' : 'png';
+  return `https://cdn.discordapp.com/avatars/${encodeURIComponent(String(user.discord_id))}/${encodeURIComponent(user.discord_avatar)}.${extension}?size=64`;
+}
+
 export function getDiscordLoginUrl() {
   return `https://discord.com/api/oauth2/authorize?client_id=${DISCORD_CLIENT_ID}&redirect_uri=${encodeURIComponent(getRedirectUri())}&response_type=code&scope=identify`;
 }
@@ -37,7 +43,10 @@ export interface Permissions {
   isOOS: boolean;
   isOOSSupervisor: boolean;
   isOOSLead: boolean;
+  canReviewOOS: boolean;
+  canLeadOOS: boolean;
   isFTO: boolean;
+  divisionRoles: Record<string, 'Member' | 'Supervisor' | 'Director'>;
 }
 
 export interface AuthState {

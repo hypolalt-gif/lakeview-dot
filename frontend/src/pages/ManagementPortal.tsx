@@ -20,12 +20,18 @@ export type ManagementTab =
   | 'announcements_docs'
   | 'analytics';
 
+type DivisionSummary = {
+  code: string;
+  memberCount: number;
+  myRole: string | null;
+};
+
 const RANKS = [
   'Probationary', 'Junior Operator', 'Operator', 'Senior Operator',
   'Specialist', 'Crew Supervisor', 'Field Supervisor', 'Trial Management',
   'Management', 'Executive', 'Chief of Operations', 'Deputy Director', 'Director'
 ];
-const DIVISIONS = ['HOD', 'OOS', 'FTO', 'CCD', 'COD'];
+const DIVISIONS = ['HOD', 'OOS', 'FTO', 'CCD', 'COD', 'DCC'];
 
 export function ManagementPortal({ tab, auth, refreshSignal }: { tab: ManagementTab; auth: AuthState; refreshSignal: number }) {
   const [loading, setLoading] = useState(false);
@@ -87,6 +93,7 @@ export function ManagementPortal({ tab, auth, refreshSignal }: { tab: Management
 
   // Division edit
   const [divEdit, setDivEdit] = useState({ code: '', description: '', leadership_text: '', can_clock_in: true });
+  const [membershipForm, setMembershipForm] = useState({ employeeId: '', role: 'Member', isPrimary: false });
 
   async function loadData() {
     setLoading(true);
@@ -123,9 +130,12 @@ export function ManagementPortal({ tab, auth, refreshSignal }: { tab: Management
         setFtoData(await api.get('/api/fto/dashboard').then(r => r.data));
       }
       if (tab === 'divisions_hub') {
-        const divs = await api.get('/api/divisions').then(r => r.data);
+        const allDivisions = await api.get<DivisionSummary[]>('/api/divisions').then(r => r.data);
+        const divs = auth.permissions.isExecutive
+          ? allDivisions
+          : allDivisions.filter((division) => Boolean(division.myRole));
         setDivisions(divs);
-        if (divs.length && !divEdit.code) {
+        if (divs.length && !divs.some((division) => division.code === divEdit.code)) {
           loadDivisionDetail(divs[0].code);
         }
       }
@@ -156,6 +166,21 @@ export function ManagementPortal({ tab, auth, refreshSignal }: { tab: Management
   }
 
   useEffect(() => { loadData(); }, [tab, refreshSignal]);
+
+  const selectedDivisionCode = selectedDivDetail?.division?.code;
+  const selectedDivisionRole = selectedDivisionCode ? auth.permissions.divisionRoles?.[selectedDivisionCode] : null;
+  const canManageSelectedDivision = Boolean(
+    auth.permissions.isExecutive ||
+    selectedDivisionRole === 'Director'
+  );
+  const canManageSelectedMembership = Boolean(
+    canManageSelectedDivision ||
+    (selectedDivisionCode === 'OOS' && auth.permissions.isOOSLead)
+  );
+  const canManageFTO = Boolean(
+    auth.permissions.isExecutive ||
+    ['Supervisor', 'Director'].includes(auth.permissions.divisionRoles?.FTO || '')
+  );
 
   async function loadDivisionDetail(code: string) {
     try {
@@ -590,7 +615,7 @@ export function ManagementPortal({ tab, auth, refreshSignal }: { tab: Management
             <StatCard label="Pass Rate" value={`${ftoData?.statistics?.passRate ?? 0}%`} accent="emerald" />
           </div>
 
-          <div className="grid lg:grid-cols-3 gap-4">
+          {canManageFTO ? <div className="grid lg:grid-cols-3 gap-4">
             <form onSubmit={async (e) => { e.preventDefault(); await api.post('/api/fto/trainees', traineeForm); setMsg({ type: 'success', text: 'Trainee enrolled.' }); loadData(); }} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-2 text-xs">
               <p className="font-bold uppercase text-slate-500">Enroll Trainee</p>
               <select required value={traineeForm.employeeId} onChange={e => setTraineeForm({ ...traineeForm, employeeId: e.target.value })} className="w-full p-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
@@ -626,7 +651,7 @@ export function ManagementPortal({ tab, auth, refreshSignal }: { tab: Management
               </select>
               <button type="submit" className="w-full py-2 bg-emerald-600 text-white font-bold rounded flex items-center justify-center gap-1"><Award size={14} /> Award</button>
             </form>
-          </div>
+          </div> : <AlertBanner type="info" message="FTO membership grants access to training records. Only FTO Supervisors, FTO Directors, and Executive Board can manage trainees, evaluations, or certifications." />}
 
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-3">
             <h3 className="font-bold text-sm">Trainee Roster & Completion</h3>
@@ -638,7 +663,7 @@ export function ManagementPortal({ tab, auth, refreshSignal }: { tab: Management
                 </div>
                 <div className="flex items-center gap-2">
                   <StatusBadge status={t.status} />
-                  {t.status === 'In Progress' && (
+                  {canManageFTO && t.status === 'In Progress' && (
                     <>
                       <button onClick={async () => { await api.post('/api/fto/complete', { recordId: t.record_id, decision: 'Pass' }); loadData(); }} className="px-2.5 py-1 bg-emerald-600 text-white font-bold rounded">Pass</button>
                       <button onClick={async () => { await api.post('/api/fto/complete', { recordId: t.record_id, decision: 'Fail' }); loadData(); }} className="px-2.5 py-1 bg-rose-600 text-white font-bold rounded">Fail</button>
@@ -654,6 +679,7 @@ export function ManagementPortal({ tab, auth, refreshSignal }: { tab: Management
       {/* ==================== DIVISIONS HUB (HOD, OOS, FTO, CCD, COD) ==================== */}
       {tab === 'divisions_hub' && (
         <div className="space-y-6">
+          {divisions.length === 0 && <AlertBanner type="info" message="No division memberships are assigned to your account yet." />}
           <div className="flex flex-wrap gap-2">
             {divisions.map(d => (
               <button
@@ -672,34 +698,73 @@ export function ManagementPortal({ tab, auth, refreshSignal }: { tab: Management
             <div className="grid lg:grid-cols-12 gap-6">
               <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-3 text-xs">
                 <h3 className="font-bold text-base">{selectedDivDetail.division.code} — {selectedDivDetail.division.name}</h3>
-                <form onSubmit={async (e) => {
-                  e.preventDefault();
-                  await api.patch(`/api/divisions/${divEdit.code}`, divEdit);
-                  setMsg({ type: 'success', text: `Saved ${divEdit.code} configuration.` });
-                  loadDivisionDetail(divEdit.code);
-                }} className="space-y-3">
-                  <div>
-                    <label className="block font-bold uppercase text-slate-500 mb-1">Description</label>
-                    <textarea rows={3} value={divEdit.description} onChange={e => setDivEdit({ ...divEdit, description: e.target.value })} className="w-full p-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
-                  </div>
-                  <div>
-                    <label className="block font-bold uppercase text-slate-500 mb-1">Leadership</label>
-                    <input value={divEdit.leadership_text} onChange={e => setDivEdit({ ...divEdit, leadership_text: e.target.value })} className="w-full p-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
-                  </div>
-                  <label className="flex items-center gap-2 font-semibold">
-                    <input type="checkbox" checked={divEdit.can_clock_in} onChange={e => setDivEdit({ ...divEdit, can_clock_in: e.target.checked })} />
-                    Allow Division Members to Clock In
-                  </label>
-                  <button type="submit" className="px-4 py-2 bg-orange-600 text-white font-bold rounded">Save Division Settings</button>
-                </form>
+                {canManageSelectedDivision ? (
+                  <form onSubmit={async (e) => {
+                    e.preventDefault();
+                    await api.patch(`/api/divisions/${divEdit.code}`, divEdit);
+                    setMsg({ type: 'success', text: `Saved ${divEdit.code} configuration.` });
+                    loadDivisionDetail(divEdit.code);
+                  }} className="space-y-3">
+                    <div>
+                      <label className="block font-bold uppercase text-slate-500 mb-1">Description</label>
+                      <textarea rows={3} value={divEdit.description} onChange={e => setDivEdit({ ...divEdit, description: e.target.value })} className="w-full p-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                    </div>
+                    <div>
+                      <label className="block font-bold uppercase text-slate-500 mb-1">Leadership</label>
+                      <input value={divEdit.leadership_text} onChange={e => setDivEdit({ ...divEdit, leadership_text: e.target.value })} className="w-full p-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                    </div>
+                    <label className="flex items-center gap-2 font-semibold">
+                      <input type="checkbox" checked={divEdit.can_clock_in} onChange={e => setDivEdit({ ...divEdit, can_clock_in: e.target.checked })} />
+                      Allow Division Members to Clock In
+                    </label>
+                    <button type="submit" className="px-4 py-2 bg-orange-600 text-white font-bold rounded">Save Division Settings</button>
+                  </form>
+                ) : (
+                  <p className="text-slate-500">Your {selectedDivisionRole || 'member'} access is read-only.</p>
+                )}
               </div>
               <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-3 text-xs">
                 <h4 className="font-bold text-sm">Assigned Division Roster ({selectedDivDetail.members.length})</h4>
+                {canManageSelectedMembership && (
+                  <form onSubmit={async (e) => {
+                    e.preventDefault();
+                    try {
+                      await api.post(`/api/divisions/${selectedDivisionCode}/memberships`, membershipForm);
+                      setMembershipForm({ employeeId: '', role: 'Member', isPrimary: false });
+                      setMsg({ type: 'success', text: `Updated ${selectedDivisionCode} membership.` });
+                      await loadDivisionDetail(selectedDivisionCode);
+                    } catch (err: any) {
+                      setMsg({ type: 'error', text: err.response?.data?.error || 'Failed to update division membership.' });
+                    }
+                  }} className="grid sm:grid-cols-4 gap-2">
+                    <input required value={membershipForm.employeeId} onChange={e => setMembershipForm({ ...membershipForm, employeeId: e.target.value })} placeholder="Employee ID / Discord ID" className="sm:col-span-2 p-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                    <select value={membershipForm.role} onChange={e => setMembershipForm({ ...membershipForm, role: e.target.value })} className="p-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+                      <option>Member</option><option>Supervisor</option>
+                      {auth.permissions.isExecutive && <option>Director</option>}
+                    </select>
+                    <button type="submit" className="px-3 py-2 bg-slate-900 text-white font-bold rounded">Assign</button>
+                    <label className="sm:col-span-4 flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                      <input type="checkbox" checked={membershipForm.isPrimary} onChange={e => setMembershipForm({ ...membershipForm, isPrimary: e.target.checked })} />
+                      Set as employee's primary division (use only when transferring them)
+                    </label>
+                  </form>
+                )}
                 <div className="space-y-2 max-h-72 overflow-y-auto">
                   {selectedDivDetail.members.map((m: any) => (
-                    <div key={m.employee_id} className="flex justify-between p-2 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                    <div key={m.employee_id} className="flex flex-wrap justify-between items-center gap-2 p-2 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
                       <span className="font-bold">{m.display_name} ({m.employee_id})</span>
-                      <span>{m.rank} • {(m.total_hours || 0).toFixed(1)}h {m.is_on_duty ? '🟢' : ''}</span>
+                      <span>{m.rank} • {m.role_in_division} • {(m.total_hours || 0).toFixed(1)}h {m.is_on_duty ? '🟢' : ''}</span>
+                      {canManageSelectedMembership && m.has_membership && m.division !== selectedDivisionCode && (
+                        <button onClick={async () => {
+                          try {
+                            await api.delete(`/api/divisions/${selectedDivisionCode}/memberships/${m.employee_id}`);
+                            await loadDivisionDetail(selectedDivisionCode);
+                            setMsg({ type: 'success', text: `Removed ${m.display_name} from ${selectedDivisionCode}.` });
+                          } catch (err: any) {
+                            setMsg({ type: 'error', text: err.response?.data?.error || 'Failed to remove division membership.' });
+                          }
+                        }} className="text-rose-600 font-bold">Remove</button>
+                      )}
                     </div>
                   ))}
                 </div>

@@ -5,14 +5,29 @@ const { logAudit, createNotification } = require('../utils/audit');
 const { enqueueAndDispatch } = require('../services/syncService');
 const { getSetting } = require('../services/settingsService');
 const { broadcast } = require('../services/realtime');
+const { serializeEmployee } = require('../utils/employeeVisibility');
 const {
+  DIVISION_CODES,
+  canAccessDivision,
+  canManageDivision,
   verifyToken,
   verifyBotOrToken,
   requireEmployee,
-  requireManagement
+  requireManagement,
+  requireManagementOrOOSMembership,
+  requireManagementOrOOSMemberCreate
 } = require('../middleware/auth');
 
 const router = express.Router();
+
+function isOOSRestrictedEmployee(employee) {
+  if (!employee) return false;
+  return Boolean(employee.is_oos || String(employee.division || '').toUpperCase() === 'OOS' ||
+    db.prepare(`
+      SELECT 1 FROM employee_division_memberships
+      WHERE employee_id = ? AND division_code = 'OOS'
+    `).get(employee.id));
+}
 
 function nextEmployeeId() {
   const prefix = getSetting('employee_id_prefix', 'LVDOT');
@@ -54,7 +69,7 @@ router.get('/me', verifyToken, requireEmployee, (req, res) => {
     `).all(empId);
 
     res.json({
-      employee: req.employee,
+      employee: serializeEmployee(req.employee, 'self'),
       supervisor,
       certifications,
       promotions,
@@ -109,6 +124,18 @@ router.get('/', verifyBotOrToken, (req, res) => {
     }
 
     const { q, rank, division, status, onDuty } = req.query;
+    const requestedDivision = division ? String(division).toUpperCase() : null;
+    if (requestedDivision && !DIVISION_CODES.includes(requestedDivision)) {
+      return res.status(400).json({ error: 'Invalid division code.' });
+    }
+    if (
+      requestedDivision &&
+      !req.permissions?.isManagement &&
+      !req.permissions?.isExecutive &&
+      !canAccessDivision(req.permissions, requestedDivision)
+    ) {
+      return res.status(403).json({ error: `${requestedDivision} division membership required.` });
+    }
     let sql = `
       SELECT e.*, s.display_name as supervisor_name
       FROM employees e
@@ -118,19 +145,34 @@ router.get('/', verifyBotOrToken, (req, res) => {
     const params = [];
 
     if (q) {
-      sql += ` AND (lower(e.display_name) LIKE ? OR lower(e.employee_id) LIKE ? OR lower(COALESCE(e.callsign,'')) LIKE ? OR lower(COALESCE(e.discord_username,'')) LIKE ? OR e.discord_id = ?)`;
       const like = `%${String(q).toLowerCase()}%`;
-      params.push(like, like, like, like, String(q));
+      if (req.permissions?.isManagement || req.permissions?.isExecutive) {
+        sql += ` AND (lower(e.display_name) LIKE ? OR lower(e.employee_id) LIKE ? OR lower(COALESCE(e.callsign,'')) LIKE ? OR lower(COALESCE(e.discord_username,'')) LIKE ? OR e.discord_id = ?)`;
+        params.push(like, like, like, like, String(q));
+      } else {
+        sql += ` AND (lower(e.display_name) LIKE ? OR lower(e.employee_id) LIKE ? OR lower(COALESCE(e.callsign,'')) LIKE ?)`;
+        params.push(like, like, like);
+      }
     }
     if (rank) {
       sql += ` AND e.rank = ?`;
       params.push(rank);
     }
     if (division) {
-      sql += ` AND e.division = ?`;
-      params.push(division);
+      sql += ` AND (
+        upper(e.division) = ? OR EXISTS (
+          SELECT 1 FROM employee_division_memberships m
+          WHERE m.employee_id = e.id AND upper(m.division_code) = ?
+        )`;
+      params.push(requestedDivision, requestedDivision);
+      if (requestedDivision === 'FTO') sql += ` OR e.is_fto = 1 OR e.is_executive = 1`;
+      if (requestedDivision === 'OOS') sql += ` OR e.is_oos = 1`;
+      sql += ')';
     }
     if (status) {
+      if (!req.permissions?.isManagement && !req.permissions?.isExecutive) {
+        return res.status(403).json({ error: 'Employment status filters require Management or Executive authorization.' });
+      }
       sql += ` AND e.status = ?`;
       params.push(status);
     }
@@ -150,7 +192,14 @@ router.get('/', verifyBotOrToken, (req, res) => {
 
     sql += ` ORDER BY e.is_on_duty DESC, e.display_name ASC`;
     const rows = db.prepare(sql).all(...params);
-    res.json(rows);
+    const visibility = req.permissions?.isExecutive
+      ? 'executive'
+      : req.permissions?.isManagement
+        ? 'management'
+        : requestedDivision
+          ? 'division'
+          : 'directory';
+    res.json(rows.map((row) => serializeEmployee(row, visibility)));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -168,20 +217,40 @@ router.get('/:identifier', verifyBotOrToken, (req, res) => {
     `).get(idf, idf, idf);
 
     if (!emp) return res.status(404).json({ error: 'Employee not found' });
-    const hasOosMembership = db.prepare(`
-      SELECT 1 FROM employee_division_memberships
-      WHERE employee_id = ? AND division_code = 'OOS'
-    `).get(emp.id);
-    if (
-      !req.permissions?.isOOS &&
-      (emp.is_oos || emp.division === 'OOS' || hasOosMembership)
-    ) {
+    const isRestrictedOOS = isOOSRestrictedEmployee(emp);
+    if (!req.permissions?.isOOS && isRestrictedOOS) {
       return res.status(404).json({ error: 'Employee not found' });
     }
 
     const isSelf = req.employee && req.employee.id === emp.id;
-    const canViewFull = isSelf || req.permissions?.isManagement || req.permissions?.isOOS || req.permissions?.isFTO;
-    if (!canViewFull) return res.status(403).json({ error: 'Unauthorized' });
+    const canViewManagement = Boolean(req.permissions?.isManagement || req.permissions?.isExecutive);
+    const targetDivisions = new Set(
+      db.prepare('SELECT upper(division_code) as code FROM employee_division_memberships WHERE employee_id = ?')
+        .all(emp.id).map((membership) => membership.code)
+    );
+    if (emp.division) targetDivisions.add(String(emp.division).toUpperCase());
+    if (emp.is_oos) targetDivisions.add('OOS');
+    if (emp.is_fto) targetDivisions.add('FTO');
+    const sharesDivision = Object.keys(req.permissions?.divisionRoles || {})
+      .some((code) => targetDivisions.has(code));
+    if (!isSelf && !canViewManagement && !sharesDivision) {
+      return res.status(403).json({ error: 'Employee self-service or shared division access required.' });
+    }
+
+    if (!isSelf && !canViewManagement) {
+      return res.json({
+        employee: serializeEmployee(emp, 'division'),
+        rankHistory: [],
+        divisionHistory: [],
+        callsignHistory: [],
+        assignments: [],
+        certifications: [],
+        training: [],
+        loaHistory: [],
+        history: [],
+        disciplinary: []
+      });
+    }
 
     const rankHistory = db.prepare('SELECT * FROM employee_ranks WHERE employee_id = ? ORDER BY created_at DESC').all(emp.id);
     const divisionHistory = db.prepare('SELECT * FROM employee_divisions WHERE employee_id = ? ORDER BY created_at DESC').all(emp.id);
@@ -194,12 +263,12 @@ router.get('/:identifier', verifyBotOrToken, (req, res) => {
 
     // Only OOS or Deputy/Director can view full disciplinary history
     let disciplinary = [];
-    if (req.permissions?.isOOS) {
+    if (req.permissions?.isExecutive || req.permissions?.isOOSSupervisor) {
       disciplinary = db.prepare('SELECT * FROM disciplinary_actions WHERE employee_id = ? ORDER BY created_at DESC').all(emp.id);
     }
 
     res.json({
-      employee: emp,
+      employee: serializeEmployee(emp, req.permissions?.isExecutive ? 'executive' : isSelf ? 'self' : 'management'),
       rankHistory,
       divisionHistory,
       callsignHistory,
@@ -216,7 +285,7 @@ router.get('/:identifier', verifyBotOrToken, (req, res) => {
 });
 
 // Hire / Create Employee (Management+)
-router.post('/', verifyBotOrToken, requireManagement, async (req, res) => {
+router.post('/', verifyBotOrToken, requireManagementOrOOSMemberCreate, async (req, res) => {
   try {
     const {
       discordId,
@@ -232,12 +301,18 @@ router.post('/', verifyBotOrToken, requireManagement, async (req, res) => {
       isFto = false
     } = req.body;
 
-    if ((isOos || String(division).toUpperCase() === 'OOS') && !req.permissions?.isOOSLead) {
-      return res.status(403).json({ error: 'Only OOS Lead Agent or Department Oversight may enroll OOS members.' });
-    }
-
     if (!displayName) {
       return res.status(400).json({ error: 'displayName is required' });
+    }
+    const divisionCode = String(division || '').toUpperCase();
+    if (!DIVISION_CODES.includes(divisionCode)) {
+      return res.status(400).json({ error: 'A valid division is required.' });
+    }
+    if ((isOos || divisionCode === 'OOS') && !req.permissions?.isOOSLead) {
+      return res.status(403).json({ error: 'Only authorized OOS leadership may enroll OOS members.' });
+    }
+    if (isFto && !canManageDivision(req.permissions, 'FTO')) {
+      return res.status(403).json({ error: 'FTO membership must be assigned by an FTO Director or Executive Board.' });
     }
     if (discordId) {
       const existing = db.prepare('SELECT id FROM employees WHERE discord_id = ?').get(discordId);
@@ -245,7 +320,7 @@ router.post('/', verifyBotOrToken, requireManagement, async (req, res) => {
     }
 
     const employeeId = req.body.employeeId ? sanitizeString(req.body.employeeId, 32) : nextEmployeeId();
-    const finalCallsign = callsign ? sanitizeString(callsign, 32) : nextCallsign(division);
+    const finalCallsign = callsign ? sanitizeString(callsign, 32) : nextCallsign(divisionCode);
 
     const rankRow = db.prepare('SELECT * FROM rank_definitions WHERE name = ?').get(rank);
     const isMgmtFlag = rankRow?.is_management ? 1 : 0;
@@ -265,26 +340,34 @@ router.post('/', verifyBotOrToken, requireManagement, async (req, res) => {
       sanitizeString(displayName, 80),
       finalCallsign,
       rank,
-      division,
+      divisionCode,
       rank === 'Probationary' ? 'In Progress' : 'Completed',
       supervisorId || null,
       notes || null,
       isOos ? 1 : 0,
-      isFto || division === 'FTO' ? 1 : 0,
+      isFto || divisionCode === 'FTO' ? 1 : 0,
       isMgmtFlag,
       isExecFlag
     );
 
     const emp = db.prepare('SELECT * FROM employees WHERE id = ?').get(info.lastInsertRowid);
 
-    db.prepare(`INSERT INTO employee_division_memberships (employee_id, division_code, is_primary, assigned_by) VALUES (?, ?, 1, ?)`)
-      .run(emp.id, division, req.employee?.id || null);
+    db.prepare(`INSERT INTO employee_division_memberships (employee_id, division_code, role_in_division, is_primary, assigned_by) VALUES (?, ?, 'Member', 1, ?)`)
+      .run(emp.id, divisionCode, req.employee?.id || null);
+    if (isFto && divisionCode !== 'FTO') {
+      db.prepare(`INSERT OR IGNORE INTO employee_division_memberships (employee_id, division_code, role_in_division, is_primary, assigned_by) VALUES (?, 'FTO', 'Member', 0, ?)`)
+        .run(emp.id, req.employee?.id || null);
+    }
+    if (isOos && divisionCode !== 'OOS') {
+      db.prepare(`INSERT OR IGNORE INTO employee_division_memberships (employee_id, division_code, role_in_division, is_primary, assigned_by) VALUES (?, 'OOS', 'Member', 0, ?)`)
+        .run(emp.id, req.employee?.id || null);
+    }
 
     db.prepare(`INSERT INTO employee_callsigns (employee_id, callsign, assigned_by, is_active) VALUES (?, ?, ?, 1)`)
       .run(emp.id, finalCallsign, req.employee?.id || null);
 
     db.prepare(`INSERT INTO employee_history (history_id, employee_id, change_type, new_value, reason, changed_by, source) VALUES (?, ?, 'HIRED', ?, 'Initial hire', ?, ?)`)
-      .run(generateId('HIS'), emp.id, JSON.stringify({ rank, division, employeeId, callsign: finalCallsign }), req.employee?.id || null, req.authSource || 'website');
+      .run(generateId('HIS'), emp.id, JSON.stringify({ rank, division: divisionCode, employeeId, callsign: finalCallsign }), req.employee?.id || null, req.authSource || 'website');
 
     // Link existing user if discordId matches
     if (discordId) {
@@ -298,6 +381,10 @@ router.post('/', verifyBotOrToken, requireManagement, async (req, res) => {
         newRank: rank,
         displayName: emp.display_name
       }, { actorId: req.employee?.id, actorName: req.employee?.display_name || 'Management' });
+      await enqueueAndDispatch('SYNC_PERMISSION_ROLES', { discordId }, {
+        actorId: req.employee?.id,
+        actorName: req.employee?.display_name || 'Management'
+      });
     }
 
     logAudit({
@@ -307,7 +394,7 @@ router.post('/', verifyBotOrToken, requireManagement, async (req, res) => {
       actorName: req.employee?.display_name || 'Management',
       targetEmployeeId: emp.id,
       targetDiscordId: emp.discord_id,
-      newValue: { employeeId: emp.employee_id, rank, division, callsign: finalCallsign },
+      newValue: { employeeId: emp.employee_id, rank, division: divisionCode, callsign: finalCallsign },
       source: req.authSource || 'website',
       relatedRecordId: emp.employee_id
     });
@@ -320,21 +407,14 @@ router.post('/', verifyBotOrToken, requireManagement, async (req, res) => {
 });
 
 // Edit Employee general fields (callsign, supervisor, roblox_username, display_name, notes, flags)
-router.patch('/:identifier', verifyBotOrToken, (req, res) => {
+router.patch('/:identifier', verifyBotOrToken, requireManagementOrOOSMembership, (req, res) => {
   try {
-    if (!req.permissions?.isManagement && !req.permissions?.isOOSLead) {
-      return res.status(403).json({ error: 'Management or OOS leadership authorization required.' });
-    }
-    if (
-      !req.permissions?.isManagement &&
-      Object.keys(req.body).some(key => !['is_oos', 'oos_role'].includes(key))
-    ) {
-      return res.status(403).json({ error: 'OOS leadership may only modify OOS membership through this endpoint.' });
-    }
-
     const idf = req.params.identifier;
     const emp = db.prepare('SELECT * FROM employees WHERE id = ? OR employee_id = ? OR discord_id = ?').get(idf, idf, idf);
     if (!emp) return res.status(404).json({ error: 'Employee not found' });
+    if (isOOSRestrictedEmployee(emp) && !req.permissions?.isOOS) {
+      return res.status(404).json({ error: 'Employee not found' });
+    }
 
     const {
       display_name,
@@ -348,6 +428,13 @@ router.patch('/:identifier', verifyBotOrToken, (req, res) => {
       oos_role
     } = req.body;
 
+    if (typeof is_fto !== 'undefined' && !canManageDivision(req.permissions, 'FTO')) {
+      return res.status(403).json({ error: 'Only FTO Directors or Executive Board may change FTO membership.' });
+    }
+    if ((is_fto === false || is_fto === 0) && String(emp.division || '').toUpperCase() === 'FTO') {
+      return res.status(409).json({ error: 'Transfer the employee out of FTO before removing primary membership.' });
+    }
+
     // Only Director / Executive / Lead OOS can grant OOS access!
     let nextIsOos = emp.is_oos;
     let nextOosRole = emp.oos_role;
@@ -355,7 +442,13 @@ router.patch('/:identifier', verifyBotOrToken, (req, res) => {
       if (!req.permissions?.isOOSLead) {
         return res.status(403).json({ error: 'Only OOS Lead Agent or Department Oversight can modify OOS membership.' });
       }
+      if (typeof is_oos !== 'undefined' && ![true, false, 0, 1].includes(is_oos)) {
+        return res.status(400).json({ error: 'is_oos must be a boolean.' });
+      }
       if (typeof is_oos !== 'undefined') nextIsOos = is_oos ? 1 : 0;
+      if (nextIsOos === 0 && String(emp.division || '').toUpperCase() === 'OOS') {
+        return res.status(409).json({ error: 'Transfer the employee out of OOS before removing primary membership.' });
+      }
       if (typeof oos_role !== 'undefined') {
         const validOosRoles = [
           'Trainee Agent', 'Agent', 'Senior Agent', 'Supervisory Agent',
@@ -400,6 +493,84 @@ router.patch('/:identifier', verifyBotOrToken, (req, res) => {
         .run(emp.id, callsign, req.employee?.id || null);
     }
 
+    if (typeof is_fto !== 'undefined') {
+      if (is_fto) {
+        db.prepare(`INSERT OR IGNORE INTO employee_division_memberships (employee_id, division_code, role_in_division, is_primary, assigned_by) VALUES (?, 'FTO', 'Member', 0, ?)`)
+          .run(emp.id, req.employee?.id || null);
+      } else if (String(emp.division || '').toUpperCase() !== 'FTO') {
+        db.prepare(`DELETE FROM employee_division_memberships WHERE employee_id = ? AND division_code = 'FTO' AND is_primary = 0`)
+          .run(emp.id);
+      }
+    }
+    if (typeof is_oos !== 'undefined' || typeof oos_role !== 'undefined') {
+      if (nextIsOos) {
+        const supervisory = ['Supervisory Agent', 'Supervisor', 'Lead Agent', 'Department Oversight'].includes(nextOosRole);
+        db.prepare(`
+          INSERT INTO employee_division_memberships
+            (employee_id, division_code, role_in_division, is_primary, assigned_by)
+          VALUES (?, 'OOS', ?, ?, ?)
+          ON CONFLICT(employee_id, division_code) DO UPDATE SET
+            role_in_division = CASE WHEN employee_division_memberships.role_in_division = 'Director'
+              THEN 'Director' ELSE excluded.role_in_division END,
+            assigned_by = excluded.assigned_by,
+            assigned_at = CURRENT_TIMESTAMP
+        `).run(emp.id, supervisory ? 'Supervisor' : 'Member', String(emp.division || '').toUpperCase() === 'OOS' ? 1 : 0, req.employee?.id || null);
+      } else {
+        db.prepare(`DELETE FROM employee_division_memberships WHERE employee_id = ? AND division_code = 'OOS' AND is_primary = 0`)
+          .run(emp.id);
+      }
+    }
+    if (typeof is_fto !== 'undefined') {
+      db.prepare(`
+        INSERT INTO employee_history (history_id, employee_id, change_type, previous_value, new_value, reason, changed_by, source)
+        VALUES (?, ?, 'FTO_MEMBERSHIP_UPDATED', ?, ?, 'FTO membership updated.', ?, ?)
+      `).run(
+        generateId('HIS'), emp.id, JSON.stringify({ isFto: Boolean(emp.is_fto) }),
+        JSON.stringify({ isFto: Boolean(is_fto) }), req.employee?.id || null, req.authSource || 'website'
+      );
+      logAudit({
+        actionType: 'FTO_MEMBERSHIP_UPDATED',
+        actorId: req.employee?.id || null,
+        actorDiscordId: req.user?.discord_id,
+        actorName: req.employee?.display_name || 'Executive Board',
+        targetEmployeeId: emp.id,
+        targetDiscordId: emp.discord_id,
+        previousValue: Boolean(emp.is_fto),
+        newValue: Boolean(is_fto),
+        source: req.authSource || 'website'
+      });
+    }
+    if (typeof is_oos !== 'undefined' || typeof oos_role !== 'undefined') {
+      db.prepare(`
+        INSERT INTO employee_history (history_id, employee_id, change_type, previous_value, new_value, reason, changed_by, source)
+        VALUES (?, ?, 'OOS_MEMBERSHIP_UPDATED', ?, ?, 'OOS membership updated.', ?, ?)
+      `).run(
+        generateId('HIS'), emp.id,
+        JSON.stringify({ isOos: Boolean(emp.is_oos), oosRole: emp.oos_role }),
+        JSON.stringify({ isOos: Boolean(nextIsOos), oosRole: nextOosRole }),
+        req.employee?.id || null, req.authSource || 'website'
+      );
+      logAudit({
+        actionType: 'OOS_MEMBERSHIP_UPDATED',
+        actorId: req.employee?.id || null,
+        actorDiscordId: req.user?.discord_id,
+        actorName: req.employee?.display_name || 'Executive Board',
+        targetEmployeeId: emp.id,
+        targetDiscordId: emp.discord_id,
+        previousValue: { isOos: Boolean(emp.is_oos), role: emp.oos_role },
+        newValue: { isOos: Boolean(nextIsOos), role: nextOosRole },
+        source: req.authSource || 'website'
+      });
+    }
+    if (typeof is_fto !== 'undefined' || typeof is_oos !== 'undefined' || typeof oos_role !== 'undefined') {
+      if (emp.discord_id) {
+        enqueueAndDispatch('SYNC_PERMISSION_ROLES', { discordId: emp.discord_id }, {
+          actorId: req.employee?.id,
+          actorName: req.employee?.display_name || 'Management'
+        }).catch((err) => console.error('FTO membership role sync enqueue failed:', err.message));
+      }
+    }
+
     const updated = db.prepare('SELECT * FROM employees WHERE id = ?').get(emp.id);
     logAudit({
       actionType: 'EMPLOYEE_EDITED',
@@ -428,10 +599,14 @@ router.post('/:identifier/rank', verifyBotOrToken, requireManagement, async (req
     const { newRank, reason } = req.body;
     const emp = db.prepare('SELECT * FROM employees WHERE id = ? OR employee_id = ? OR discord_id = ?').get(idf, idf, idf);
     if (!emp) return res.status(404).json({ error: 'Employee not found' });
+    if (isOOSRestrictedEmployee(emp) && !req.permissions?.isOOS) {
+      return res.status(404).json({ error: 'Employee not found' });
+    }
     if (!newRank) return res.status(400).json({ error: 'newRank is required' });
 
     const newRankDef = db.prepare('SELECT * FROM rank_definitions WHERE name = ?').get(newRank);
     const oldRankDef = db.prepare('SELECT * FROM rank_definitions WHERE name = ?').get(emp.rank);
+    if (!newRankDef) return res.status(400).json({ error: 'newRank must match a configured rank.' });
 
     // Prevent regular management from promoting someone to Executive/Director
     if (newRankDef?.is_executive && !req.permissions?.isExecutive && !req.permissions?.isDirector) {
@@ -458,6 +633,13 @@ router.post('/:identifier/rank', verifyBotOrToken, requireManagement, async (req
       newRank === 'Director' ? 1 : 0,
       emp.id
     );
+    if (emp.user_id) {
+      db.prepare(`
+        UPDATE users
+        SET is_executive = ?, is_director = ?
+        WHERE id = ? AND is_admin = 0
+      `).run(Number(Boolean(newRankDef.is_executive)), Number(newRank === 'Director'), emp.user_id);
+    }
 
     db.prepare(`INSERT INTO employee_ranks (employee_id, old_rank, new_rank, changed_by, reason) VALUES (?, ?, ?, ?, ?)`)
       .run(emp.id, oldRank, newRank, req.employee?.id || null, reason || null);
@@ -497,6 +679,10 @@ router.post('/:identifier/rank', verifyBotOrToken, requireManagement, async (req
         displayName: emp.display_name,
         reason: reason || ''
       }, { actorId: req.employee?.id, actorName: req.employee?.display_name || 'Management' });
+      await enqueueAndDispatch('SYNC_PERMISSION_ROLES', { discordId: emp.discord_id }, {
+        actorId: req.employee?.id,
+        actorName: req.employee?.display_name || 'Management'
+      });
     }
 
     const updated = db.prepare('SELECT * FROM employees WHERE id = ?').get(emp.id);
@@ -508,35 +694,81 @@ router.post('/:identifier/rank', verifyBotOrToken, requireManagement, async (req
 });
 
 // Transfer Division
-router.post('/:identifier/transfer', verifyBotOrToken, requireManagement, (req, res) => {
+router.post('/:identifier/transfer', verifyBotOrToken, (req, res) => {
   try {
     const idf = req.params.identifier;
     const { newDivision, reason } = req.body;
     const emp = db.prepare('SELECT * FROM employees WHERE id = ? OR employee_id = ? OR discord_id = ?').get(idf, idf, idf);
     if (!emp) return res.status(404).json({ error: 'Employee not found' });
+    if (isOOSRestrictedEmployee(emp) && !req.permissions?.isOOS) {
+      return res.status(404).json({ error: 'Employee not found' });
+    }
     if (!newDivision) return res.status(400).json({ error: 'newDivision is required' });
 
-    const divExists = db.prepare('SELECT code FROM divisions WHERE code = ?').get(newDivision);
+    const divisionCode = String(newDivision).toUpperCase();
+    const divExists = db.prepare('SELECT code FROM divisions WHERE code = ?').get(divisionCode);
     if (!divExists) return res.status(400).json({ error: 'Invalid division code' });
 
     const oldDivision = emp.division;
+    if (
+      !req.permissions?.isManagement &&
+      !req.permissions?.isExecutive &&
+      !canManageDivision(req.permissions, String(oldDivision || '').toUpperCase()) &&
+      !canManageDivision(req.permissions, divisionCode) &&
+      !(String(oldDivision || '').toUpperCase() === 'OOS' && req.permissions?.isOOSLead)
+    ) {
+      return res.status(403).json({ error: 'Department Management or an authorized division Director is required.' });
+    }
+    if (
+      (String(oldDivision || '').toUpperCase() === 'OOS' || divisionCode === 'OOS') &&
+      !req.permissions?.isOOSLead
+    ) {
+      return res.status(403).json({ error: 'Only authorized OOS leadership may transfer employees into or out of OOS.' });
+    }
+    if (
+      (String(oldDivision || '').toUpperCase() === 'OOS' || divisionCode === 'FTO') &&
+      !req.permissions?.isExecutive &&
+      !canManageDivision(req.permissions, String(oldDivision || '').toUpperCase()) &&
+      !canManageDivision(req.permissions, divisionCode) &&
+      !(String(oldDivision || '').toUpperCase() === 'OOS' && req.permissions?.isOOSLead)
+    ) {
+      return res.status(403).json({ error: 'Division Director or authorized OOS leadership required for this transfer.' });
+    }
     db.prepare(`
-      UPDATE employees SET division = ?, is_fto = CASE WHEN ? = 'FTO' THEN 1 ELSE is_fto END, updated_at = CURRENT_TIMESTAMP
+      UPDATE employees SET division = ?, is_fto = CASE WHEN ? = 'FTO' THEN 1 ELSE 0 END, updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
-    `).run(newDivision, newDivision, emp.id);
+    `).run(divisionCode, divisionCode, emp.id);
 
     db.prepare(`INSERT INTO employee_divisions (employee_id, old_division, new_division, changed_by, reason) VALUES (?, ?, ?, ?, ?)`)
-      .run(emp.id, oldDivision, newDivision, req.employee?.id || null, reason || null);
+      .run(emp.id, oldDivision, divisionCode, req.employee?.id || null, reason || null);
 
+    if (String(oldDivision || '').toUpperCase() !== divisionCode) {
+      db.prepare(`DELETE FROM employee_division_memberships WHERE employee_id = ? AND upper(division_code) = upper(?) AND is_primary = 1`)
+        .run(emp.id, oldDivision || '');
+    }
     db.prepare(`UPDATE employee_division_memberships SET is_primary = 0 WHERE employee_id = ?`).run(emp.id);
     db.prepare(`
-      INSERT INTO employee_division_memberships (employee_id, division_code, is_primary, assigned_by)
-      VALUES (?, ?, 1, ?)
-      ON CONFLICT(employee_id, division_code) DO UPDATE SET is_primary = 1
-    `).run(emp.id, newDivision, req.employee?.id || null);
+      INSERT INTO employee_division_memberships (employee_id, division_code, role_in_division, is_primary, assigned_by)
+      VALUES (?, ?, 'Member', 1, ?)
+      ON CONFLICT(employee_id, division_code) DO UPDATE SET is_primary = 1, assigned_by = excluded.assigned_by
+    `).run(emp.id, divisionCode, req.employee?.id || null);
+    db.prepare(`
+      UPDATE employees
+      SET is_fto = CASE WHEN EXISTS (
+            SELECT 1 FROM employee_division_memberships WHERE employee_id = ? AND division_code = 'FTO'
+          ) THEN 1 ELSE 0 END,
+          is_oos = CASE WHEN EXISTS (
+            SELECT 1 FROM employee_division_memberships WHERE employee_id = ? AND division_code = 'OOS'
+          ) THEN 1 ELSE 0 END,
+          oos_role = CASE WHEN EXISTS (
+            SELECT 1 FROM employee_division_memberships WHERE employee_id = ? AND division_code = 'OOS'
+          ) THEN oos_role ELSE NULL END,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(emp.id, emp.id, emp.id, emp.id);
 
     db.prepare(`INSERT INTO employee_history (history_id, employee_id, change_type, previous_value, new_value, reason, changed_by, source) VALUES (?, ?, 'DIVISION_TRANSFER', ?, ?, ?, ?, ?)`)
-      .run(generateId('HIS'), emp.id, oldDivision, newDivision, reason || null, req.employee?.id || null, req.authSource || 'website');
+      .run(generateId('HIS'), emp.id, oldDivision, divisionCode, reason || null, req.employee?.id || null, req.authSource || 'website');
 
     logAudit({
       actionType: 'EMPLOYEE_TRANSFERRED',
@@ -546,7 +778,7 @@ router.post('/:identifier/transfer', verifyBotOrToken, requireManagement, (req, 
       targetEmployeeId: emp.id,
       targetDiscordId: emp.discord_id,
       previousValue: oldDivision,
-      newValue: newDivision,
+      newValue: divisionCode,
       reason: reason || null,
       source: req.authSource || 'website',
       relatedRecordId: emp.employee_id
@@ -557,11 +789,17 @@ router.post('/:identifier/transfer', verifyBotOrToken, requireManagement, (req, 
       recipientDiscordId: emp.discord_id,
       category: 'division',
       title: `Division Transfer: ${newDivision}`,
-      message: `You have been transferred from ${oldDivision} to ${newDivision}.`,
+      message: `You have been transferred from ${oldDivision} to ${divisionCode}.`,
       link: '/portal/profile'
     });
 
-    broadcast('employee:updated', { action: 'transfer', employeeId: emp.employee_id, newDivision });
+    broadcast('employee:updated', { action: 'transfer', employeeId: emp.employee_id, newDivision: divisionCode });
+    if (emp.discord_id) {
+      enqueueAndDispatch('SYNC_PERMISSION_ROLES', { discordId: emp.discord_id }, {
+        actorId: req.employee?.id,
+        actorName: req.employee?.display_name || 'Management'
+      }).catch((err) => console.error('Division transfer role sync enqueue failed:', err.message));
+    }
     res.json({ employee: db.prepare('SELECT * FROM employees WHERE id = ?').get(emp.id) });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -580,10 +818,12 @@ router.post('/:identifier/status', verifyBotOrToken, requireManagement, async (r
 
     const emp = db.prepare('SELECT * FROM employees WHERE id = ? OR employee_id = ? OR discord_id = ?').get(idf, idf, idf);
     if (!emp) return res.status(404).json({ error: 'Employee not found' });
+    if (isOOSRestrictedEmployee(emp) && !req.permissions?.isOOS) {
+      return res.status(404).json({ error: 'Employee not found' });
+    }
 
-    // Severe disciplinary statuses should only be applied by OOS/Executive/Director or via approved disciplinary action
-    if (['Suspended', 'Terminated', 'Blacklisted'].includes(status) && !req.permissions?.isOOS && !req.permissions?.isExecutive) {
-      return res.status(403).json({ error: 'Suspensions, Terminations, and Blacklists require OOS/Executive authorization and approval workflow.' });
+    if (['Suspended', 'Terminated', 'Blacklisted'].includes(status)) {
+      return res.status(403).json({ error: 'Suspensions, terminations, and blacklists must use the OOS disciplinary review workflow.' });
     }
 
     const prevStatus = emp.status;
@@ -621,6 +861,10 @@ router.post('/:identifier/status', verifyBotOrToken, requireManagement, async (r
       if (status !== 'Active') {
         await enqueueAndDispatch('SYNC_DUTY_ROLE', { discordId: emp.discord_id, onDuty: false }, { actorName: req.employee?.display_name || 'System' });
       }
+      await enqueueAndDispatch('SYNC_PERMISSION_ROLES', { discordId: emp.discord_id }, {
+        actorId: req.employee?.id,
+        actorName: req.employee?.display_name || 'Management'
+      });
     }
 
     broadcast('employee:updated', { action: 'status', employeeId: emp.employee_id, status });
