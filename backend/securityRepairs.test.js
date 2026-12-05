@@ -108,6 +108,21 @@ test('security repair routes enforce identity and authorization', async (t) => {
     }
   });
 
+  await t.test('database backup rejects anonymous and non-Director requests', async () => {
+    const anonymous = await request(baseUrl, '/api/executive/backup');
+    assert.equal(anonymous.status, 401);
+
+    const nonDirector = await request(baseUrl, '/api/executive/backup', { actor: manager });
+    assert.equal(nonDirector.status, 403);
+
+    const director = await request(baseUrl, '/api/executive/backup', { actor: executive });
+    assert.equal(director.status, 200);
+    assert.equal(director.headers.get('cache-control'), 'no-store');
+    assert.match(director.headers.get('content-disposition'), /attachment; filename=/);
+    const backup = Buffer.from(await director.arrayBuffer());
+    assert.equal(backup.subarray(0, 16).toString(), 'SQLite format 3\0');
+  });
+
   await t.test('OOS routes deny anonymous, executive, management, and FTO access', async () => {
     const anonymous = await request(baseUrl, '/api/oos/dashboard');
     assert.equal(anonymous.status, 401);

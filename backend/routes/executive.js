@@ -499,6 +499,7 @@ router.get('/backup', verifyToken, requireDirector, async (req, res) => {
       source: 'website'
     });
 
+    res.set('Cache-Control', 'no-store');
     res.download(tmpFile, `lakeview-dot-backup-${new Date().toISOString().slice(0, 10)}.sqlite`, (err) => {
       try { fs.unlinkSync(tmpFile); } catch {}
       if (err) console.error('Backup download cleanup error:', err.message);
