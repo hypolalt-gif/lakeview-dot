@@ -253,14 +253,24 @@ router.post('/announcements', verifyBotOrToken, requireManagement, async (req, r
 
     const annId = info.lastInsertRowid;
 
+    let discordSync = { status: 'skipped', taskId: null, error: null };
+
     if (postToDiscord) {
-      await enqueueAndDispatch('POST_ANNOUNCEMENT', {
+      const syncResult = await enqueueAndDispatch('POST_ANNOUNCEMENT', {
         id: annId,
         title,
         content,
         divisionCode: divisionCode || null,
         authorName: req.employee?.display_name || 'Department Management'
-      }, { actorId: req.employee?.id, actorName: req.employee?.display_name || 'Management' }).catch(() => {});
+      }, { actorId: req.employee?.id, actorName: req.employee?.display_name || 'Management' });
+
+      discordSync = {
+        status: syncResult.ok ? 'completed' : 'failed',
+        taskId: syncResult.taskId,
+        error: syncResult.error || null
+      };
+    } else {
+      discordSync = { status: 'skipped', taskId: null, error: null };
     }
 
     logAudit({
@@ -280,7 +290,7 @@ router.post('/announcements', verifyBotOrToken, requireManagement, async (req, r
     });
 
     broadcast('announcements:updated', { action: 'created', id: annId });
-    res.status(201).json({ success: true, id: annId });
+    res.status(201).json({ success: true, id: annId, discordSync });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -304,9 +314,9 @@ router.get('/documents', verifyToken, requireEmployee, (req, res) => {
       const category = String(document.category || '').toUpperCase();
       const isOOSDocument = division === 'OOS' || category.includes('OOS');
       const isFTODocument = division === 'FTO' || category.includes('FTO');
-      const hasDivisionAccess = !division || canAccessDivision(req.permissions, division);
+      const hasDivisionAccess = !division || canAccessDivision(req.permissions, division) || (division === 'OOS' && req.permissions?.canReviewOOS);
 
-      if (isOOSDocument && !req.permissions?.isOOS) return false;
+      if (isOOSDocument && !req.permissions?.isOOS && !req.permissions?.canReviewOOS) return false;
       if (isFTODocument && !req.permissions?.isFTO) return false;
       if (division && !hasDivisionAccess) return false;
       if (!document.is_public && !isManagement && !isExecutive && (!division || !hasDivisionAccess)) return false;
@@ -370,15 +380,21 @@ router.get('/notifications', verifyToken, (req, res) => {
     if (req.permissions?.isOOS) roles.push('OOS');
     if (req.permissions?.isFTO) roles.push('FTO');
 
-    const placeholders = roles.map(() => '?').join(',');
-    const rows = db.prepare(`
+    const isTrainee = req.employee?.oos_role === 'Trainee Agent';
+    const confidentialCategories = ['oos', 'disciplinary', 'evidence', 'case', 'report', 'investigation'];
+
+    let sql = `
       SELECT * FROM notifications
-      WHERE employee_id = ?
-         OR (recipient_discord_id IS NOT NULL AND recipient_discord_id = ?)
-         OR (employee_id IS NULL AND recipient_discord_id IS NULL AND (target_role IS NULL OR target_role IN (${placeholders})))
+      WHERE (employee_id = ? OR (recipient_discord_id IS NOT NULL AND recipient_discord_id = ?))
+         OR (employee_id IS NULL AND recipient_discord_id IS NULL AND (target_role IS NULL OR target_role IN (${roles.map(() => '?').join(',')})) ${isTrainee ? `AND type NOT IN (${confidentialCategories.map(() => '?').join(',')})` : ''})
       ORDER BY created_at DESC
       LIMIT 50
-    `).all(empId, discordId, ...roles);
+    `;
+
+    const params = [empId, discordId, ...roles];
+    if (isTrainee) params.push(...confidentialCategories);
+
+    const rows = db.prepare(sql).all(...params);
 
     res.json(rows);
   } catch (err) {

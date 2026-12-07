@@ -218,7 +218,7 @@ router.get('/:identifier', verifyBotOrToken, (req, res) => {
 
     if (!emp) return res.status(404).json({ error: 'Employee not found' });
     const isRestrictedOOS = isOOSRestrictedEmployee(emp);
-    if (!req.permissions?.isOOS && isRestrictedOOS) {
+    if (!req.permissions?.canReviewOOS && isRestrictedOOS) {
       return res.status(404).json({ error: 'Employee not found' });
     }
 
@@ -412,7 +412,7 @@ router.patch('/:identifier', verifyBotOrToken, requireManagementOrOOSMembership,
     const idf = req.params.identifier;
     const emp = db.prepare('SELECT * FROM employees WHERE id = ? OR employee_id = ? OR discord_id = ?').get(idf, idf, idf);
     if (!emp) return res.status(404).json({ error: 'Employee not found' });
-    if (isOOSRestrictedEmployee(emp) && !req.permissions?.isOOS) {
+    if (isOOSRestrictedEmployee(emp) && !req.permissions?.canReviewOOS) {
       return res.status(404).json({ error: 'Employee not found' });
     }
 
@@ -599,7 +599,7 @@ router.post('/:identifier/rank', verifyBotOrToken, requireManagement, async (req
     const { newRank, reason } = req.body;
     const emp = db.prepare('SELECT * FROM employees WHERE id = ? OR employee_id = ? OR discord_id = ?').get(idf, idf, idf);
     if (!emp) return res.status(404).json({ error: 'Employee not found' });
-    if (isOOSRestrictedEmployee(emp) && !req.permissions?.isOOS) {
+    if (isOOSRestrictedEmployee(emp) && !req.permissions?.canReviewOOS) {
       return res.status(404).json({ error: 'Employee not found' });
     }
     if (!newRank) return res.status(400).json({ error: 'newRank is required' });
@@ -700,7 +700,7 @@ router.post('/:identifier/transfer', verifyBotOrToken, (req, res) => {
     const { newDivision, reason } = req.body;
     const emp = db.prepare('SELECT * FROM employees WHERE id = ? OR employee_id = ? OR discord_id = ?').get(idf, idf, idf);
     if (!emp) return res.status(404).json({ error: 'Employee not found' });
-    if (isOOSRestrictedEmployee(emp) && !req.permissions?.isOOS) {
+    if (isOOSRestrictedEmployee(emp) && !req.permissions?.canReviewOOS) {
       return res.status(404).json({ error: 'Employee not found' });
     }
     if (!newDivision) return res.status(400).json({ error: 'newDivision is required' });
@@ -818,7 +818,7 @@ router.post('/:identifier/status', verifyBotOrToken, requireManagement, async (r
 
     const emp = db.prepare('SELECT * FROM employees WHERE id = ? OR employee_id = ? OR discord_id = ?').get(idf, idf, idf);
     if (!emp) return res.status(404).json({ error: 'Employee not found' });
-    if (isOOSRestrictedEmployee(emp) && !req.permissions?.isOOS) {
+    if (isOOSRestrictedEmployee(emp) && !req.permissions?.canReviewOOS) {
       return res.status(404).json({ error: 'Employee not found' });
     }
 

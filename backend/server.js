@@ -50,6 +50,7 @@ const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 60, standardHeade
 app.use('/api/', apiLimiter);
 app.use('/api/auth/login', authLimiter);
 app.use('/api/auth/exchange-code', authLimiter);
+app.use('/api/auth/setup-director', authLimiter);
 
 // Routes
 app.use('/api/auth', require('./routes/auth'));
@@ -61,6 +62,7 @@ app.use('/api/loa', require('./routes/loa'));
 app.use('/api/complaints', require('./routes/complaints'));
 app.use('/api/oos', require('./routes/oos'));
 app.use('/api/fto', require('./routes/fto'));
+app.use('/api/simulation', require('./routes/simulation'));
 app.use('/api/roadwork', require('./routes/roadwork'));
 app.use('/api/applications', require('./routes/applications'));
 app.use('/api/fleet', require('./routes/fleet'));
@@ -87,6 +89,17 @@ app.get('/api/public/overview', (req, res) => {
       ranks,
       roleCounts
     });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Public website content endpoint (no auth, published content only)
+app.get('/api/public/cms/content/:key', (req, res) => {
+  try {
+    const content = db.prepare(`SELECT content_key, content_value, content_type, section, is_published FROM website_content WHERE content_key = ? AND is_published = 1`).get(req.params.key);
+    if (!content) return res.status(404).json({ error: 'Content not found or not published' });
+    res.json(content);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

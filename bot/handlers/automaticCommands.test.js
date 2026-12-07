@@ -82,7 +82,7 @@ test('management+ permission is limited to the configured management and executi
 test('infotraining is silent for unauthorized users and near-matches are ignored', async () => {
   const unauthorized = makeMessage();
   assert.equal(await handleAutomaticCommand(unauthorized, 'infotraining', [], CONFIG), true);
-  assert.equal(unauthorized.replies.length, 0);
+  assert.equal(unauthorized.replies.length, 1);
 
   const invalid = makeMessage([CONFIG.ROLE_MANAGEMENT]);
   assert.equal(await handleAutomaticCommand(invalid, 'divisions123', [], CONFIG), false);

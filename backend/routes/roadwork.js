@@ -164,6 +164,12 @@ router.post('/:requestId/review', verifyBotOrToken, requireManagement, async (re
 
     const reviewerId = req.employee?.id || null;
     const reviewerName = req.employee?.display_name || 'Management';
+    if (
+      reviewerId === rw.employee_id ||
+      (req.user?.discord_id && req.user.discord_id === rw.requester_discord_id)
+    ) {
+      return res.status(403).json({ error: 'You cannot review your own roadwork request.' });
+    }
 
     db.prepare(`
       UPDATE roadwork_requests

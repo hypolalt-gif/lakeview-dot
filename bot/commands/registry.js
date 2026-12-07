@@ -215,9 +215,8 @@ function buildMainCommands() {
     // FTO Group
     buildFtoCommand(),
     // Executive Group
-    buildExecutiveCommand(),
-    // OOS Group (also registered in OOS Guild!)
-    buildOosCommand()
+    buildExecutiveCommand()
+    // OOS Group is registered only in the OOS guild (see bot.js)
   ];
 }
 
@@ -240,6 +239,10 @@ function buildOosCommand() {
       .addStringOption(o => o.setName('type').setDescription('Evidence type').setRequired(true))
       .addStringOption(o => o.setName('url_or_content').setDescription('Link or statement').setRequired(true))
       .addStringOption(o => o.setName('description').setDescription('Description')))
+    .addSubcommand(s => s.setName('evidence-upload').setDescription('Upload a Discord attachment as evidence to an OOS case')
+      .addStringOption(o => o.setName('case_id').setDescription('Case ID').setRequired(true))
+      .addAttachmentOption(o => o.setName('attachment').setDescription('File to upload as evidence').setRequired(true))
+      .addStringOption(o => o.setName('description').setDescription('Evidence description')))
     .addSubcommand(s => s.setName('report').setDescription('Submit an investigation report for a case')
       .addStringOption(o => o.setName('case_id').setDescription('Case ID').setRequired(true))
       .addStringOption(o => o.setName('findings').setDescription('Investigation findings').setRequired(true))

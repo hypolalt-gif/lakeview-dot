@@ -4,7 +4,7 @@ import {
   GraduationCap, Link2, Pause, Play, Shield, Square, UserCheck
 } from 'lucide-react';
 import { api, type AuthState, formatDateOnly, formatDateTime } from '../lib/api';
-import { AlertBanner, LoadingBlock, SimpleBarChart, StatCard, StatusBadge } from '../components/UI';
+import { AlertBanner, LoadingBlock, SimpleBarChart, StatCard, StatusBadge, PageIntro, GuidancePanel } from '../components/UI';
 
 export type EmployeeTab =
   | 'dashboard'
@@ -205,6 +205,49 @@ export function EmployeePortal({ tab, auth, onRefreshAuth, refreshSignal }: Empl
       {/* ==================== EMPLOYEE DASHBOARD ==================== */}
       {tab === 'dashboard' && (
         <div className="space-y-6">
+          <PageIntro
+            title="Employee Dashboard"
+            subtitle="Personal Workspace"
+            who="All active employees"
+            what="Your personal dashboard showing duty status, timeclock, hours, assignments, and quick access to all employee features."
+            next="Use the dashboard to clock in/out, view your hours, check assignments, and access your profile, training, LOA, roadwork, and complaints."
+          />
+          <GuidancePanel
+            title="Dashboard Guide"
+            sections={[
+              {
+                heading: 'Employee ID Card',
+                items: [
+                  { label: 'Employee ID', description: 'Your unique employee identifier.' },
+                  { label: 'Callsign', description: 'Your assigned radio callsign (if any).' },
+                  { label: 'Discord', description: 'Linked Discord account or "Not Linked".' },
+                  { label: 'Training', description: 'Current training status (Not Started, In Progress, Completed).' },
+                ]
+              },
+              {
+                heading: 'Duty Status & Timeclock',
+                items: [
+                  { label: 'Clock In', description: 'Start your shift. Select a shift type before clocking in.' },
+                  { label: 'Pause / Resume', description: 'Pause your session for breaks and resume when ready.' },
+                  { label: 'Clock Out', description: 'End your shift.' },
+                  { label: 'Hours', description: 'Total, weekly, and monthly hours worked.' },
+                ]
+              },
+              {
+                heading: 'Quick Access',
+                items: [
+                  { label: 'Profile', description: 'View and edit your personal information.' },
+                  { label: 'Attendance', description: 'View your attendance history and session logs.' },
+                  { label: 'Assignments', description: 'View your assigned tasks and schedules.' },
+                  { label: 'Training', description: 'View your training records and certifications.' },
+                  { label: 'LOA', description: 'Request or view Leave of Absence.' },
+                  { label: 'Roadwork', description: 'Submit or view roadwork requests.' },
+                  { label: 'Complaints', description: 'File or track complaints.' },
+                ]
+              }
+            ]}
+            open={false}
+          />
           <div className="grid lg:grid-cols-12 gap-6">
             {/* Employee ID Card */}
             <div className="lg:col-span-4 bg-slate-900 text-white rounded-lg p-6 border-t-4 border-orange-500 space-y-4">

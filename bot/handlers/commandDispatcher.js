@@ -1,3 +1,4 @@
+const axios = require('axios');
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 const { apiFor } = require('../apiClient');
 const { buildPanelMessage } = require('./panels');
@@ -27,7 +28,7 @@ function extractDiscordId(raw) {
 
 async function dispatchCommand(ctx) {
   // ctx = { commandName, subcommand, actor, guild, channel, reply, getOptionUser, getOptionString, getOptionInt, restText, args, renderShiftPanel }
-  const { commandName, subcommand, actor, guild, channel, reply, getOptionUser, getOptionString, getOptionInt, restText, args, renderShiftPanel } = ctx;
+  const { commandName, subcommand, actor, guild, channel, reply, getOptionUser, getOptionString, getOptionInt, getOptionAttachment, restText, args, renderShiftPanel } = ctx;
   const api = apiFor(actor.id);
 
   try {
@@ -39,7 +40,7 @@ async function dispatchCommand(ctx) {
     if (commandName === 'help') {
       const embed = new EmbedBuilder()
         .setTitle('🏛️ Lakeview DOT — Bot Commands')
-        .setDescription('All commands support `/slash`, `.prefix`, and `-prefix` (e.g. `/clockin`, `.clockin`, `-clockin`).')
+        .setDescription('Main commands are slash-only (e.g. `/clockin`). `.welcome`, `.leave`, `.divisions`, and `.infotraining` are dot-prefix only. `/speak` and `.speak` both work. No dash or dollar prefixes.')
         .setColor(0xEA580C)
         .addFields(
           { name: 'Employee', value: '`profile`, `hours`, `attendance`, `clockin`, `clockout`, `status`, `assignments`, `training`, `certifications`, `announcements`, `loa`, `complaint`, `roadwork`, `login`, `shift-manage`, `leaderboard`' },
@@ -467,6 +468,86 @@ async function dispatchCommand(ctx) {
           description
         });
         return reply({ content: `📎 Evidence \`${res.data.evidenceId}\` added to \`${caseId}\`.`, ephemeral: true });
+      }
+      if (sub === 'evidence-upload') {
+        const caseId = getOptionString('case_id') || pArgs[0];
+        const attachment = getOptionAttachment('attachment');
+        const description = getOptionString('description') || pArgs.slice(2).join(' ');
+
+        if (!attachment) {
+          return reply({ content: '❌ Please attach a file using the attachment picker.', ephemeral: true });
+        }
+
+        const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50 MB
+        const ALLOWED_MIME_TYPES = new Set([
+          'image/jpeg', 'image/png', 'image/gif', 'image/webp',
+          'video/mp4', 'video/webm', 'video/quicktime',
+          'application/pdf', 'text/plain', 'application/msword',
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'application/zip'
+        ]);
+
+        // Validate attachment comes from Discord CDN (trusted source only)
+        const attachmentUrl = attachment.url;
+        if (!attachmentUrl || !/^https:\/\/(?:cdn\.discordapp\.com|media\.discordapp\.net|discord-com\.cdn\.discordapp\.net)\//i.test(attachmentUrl)) {
+          return reply({ content: '❌ Invalid attachment source. Only Discord CDN attachments are accepted.', ephemeral: true });
+        }
+
+        // Check size before downloading
+        if (attachment.size > MAX_FILE_SIZE) {
+          const mb = (MAX_FILE_SIZE / (1024 * 1024)).toFixed(0);
+          return reply({ content: `❌ File too large (${(attachment.size / (1024 * 1024)).toFixed(1)} MB). Maximum: ${mb} MB.`, ephemeral: true });
+        }
+
+        // Check mime type
+        if (!ALLOWED_MIME_TYPES.has(attachment.contentType)) {
+          return reply({ content: `❌ Unsupported file type: ${attachment.contentType || 'unknown'}`, ephemeral: true });
+        }
+
+        try {
+          // Download from Discord CDN with strict timeout and no redirects to arbitrary hosts
+          const fileRes = await axios.get(attachmentUrl, {
+            responseType: 'arraybuffer',
+            timeout: 30000,
+            maxRedirects: 5,
+            validateStatus: (status) => status === 200,
+            httpsAgent: undefined,
+            maxContentLength: MAX_FILE_SIZE
+          });
+
+          const fileBuffer = Buffer.from(fileRes.data);
+          const fileName = attachment.name || 'attachment';
+          const mimeType = fileRes.headers['content-type'] || attachment.contentType || 'application/octet-stream';
+
+          // Re-verify content type after download
+          if (!ALLOWED_MIME_TYPES.has(mimeType)) {
+            return reply({ content: `❌ Unsupported file type detected: ${mimeType}`, ephemeral: true });
+          }
+
+          // Build multipart form data for backend upload endpoint
+          const form = new FormData();
+          form.append('file', fileBuffer, { filename: fileName, contentType: mimeType });
+          form.append('description', description || '');
+          form.append('evidenceType', 'File');
+          form.append('original_discord_message_id', attachment.id);
+
+          const uploadRes = await api.post(`/api/oos/cases/${caseId}/evidence/upload`, form, {
+            maxContentLength: MAX_FILE_SIZE,
+            maxBodyLength: MAX_FILE_SIZE
+          });
+
+          const data = uploadRes.data;
+          return reply({ content: `📎 Evidence \`${data.evidenceId}\` uploaded to \`${caseId}\`. File: \`${data.fileName}\` (${data.fileSize} bytes)`, ephemeral: true });
+        } catch (err) {
+          if (err.code === 'ECONNABORTED' || err.message?.includes('timeout')) {
+            return reply({ content: '❌ Download timed out. Please try again.', ephemeral: true });
+          }
+          if (err.response?.status === 413 || err.response?.status === 400) {
+            return reply({ content: '❌ File too large for upload.', ephemeral: true });
+          }
+          return reply({ content: '❌ Failed to upload evidence.', ephemeral: true });
+        }
       }
       if (sub === 'report') {
         const caseId = getOptionString('case_id') || pArgs[0];

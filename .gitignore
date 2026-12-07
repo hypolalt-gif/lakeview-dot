@@ -4,3 +4,5 @@ node_modules/
 *.sqlite-wal
 *.sqlite-shm
 dist/
+backups/
+backend/uploads/

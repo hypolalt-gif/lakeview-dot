@@ -9,6 +9,7 @@ const jwt = require('jsonwebtoken');
 process.env.DATABASE_PATH = path.join(os.tmpdir(), `lkdot-phase2-security-${process.pid}.sqlite`);
 process.env.JWT_SECRET = 'phase2-test-jwt-secret-not-for-production';
 process.env.INTERNAL_API_KEY = 'phase2-test-internal-key-not-for-production-123456789';
+process.env.INITIAL_DIRECTOR_SETUP_KEY = 'phase2-initial-setup-key-not-for-production-123456789';
 process.env.DISCORD_CLIENT_ID = '123456789012345678';
 process.env.DISCORD_CLIENT_SECRET = 'phase2-test-oauth-secret-not-for-production';
 process.env.DISCORD_REDIRECT_URI = 'http://localhost:5173/';
@@ -22,6 +23,7 @@ app.use('/api/employees', require('./routes/employees'));
 app.use('/api/shifts', require('./routes/shifts'));
 app.use('/api/roles', require('./routes/roles'));
 app.use('/api/loa', require('./routes/loa'));
+app.use('/api/roadwork', require('./routes/roadwork'));
 app.use('/api/oos', require('./routes/oos'));
 app.use('/api/divisions', require('./routes/divisions'));
 app.use('/api/fto', require('./routes/fto'));
@@ -87,6 +89,10 @@ test('security repair routes enforce identity and authorization', async (t) => {
   const oosAgent = createActor({
     code: 'SEC-OOS-AGENT', discordId: '666666666666666666', division: 'OOS', isOos: 1, oosRole: 'Agent'
   });
+  const oosSupervisor = createActor({
+    code: 'SEC-OOS-SUPERVISOR', discordId: '121212121212121212',
+    division: 'OOS', isOos: 1, oosRole: 'Supervisory Agent'
+  });
   const oosLead = createActor({
     code: 'SEC-OOS-LEAD', discordId: '777777777777777777', division: 'OOS', isOos: 1, oosRole: 'Lead Agent'
   });
@@ -123,10 +129,12 @@ test('security repair routes enforce identity and authorization', async (t) => {
     assert.equal(backup.subarray(0, 16).toString(), 'SQLite format 3\0');
   });
 
-  await t.test('OOS routes deny anonymous, executive, management, and FTO access', async () => {
+  await t.test('OOS routes deny anonymous, management, and FTO access; Executive Board has access via isExecutive', async () => {
     const anonymous = await request(baseUrl, '/api/oos/dashboard');
     assert.equal(anonymous.status, 401);
-    for (const actor of [executive, manager, fto]) {
+    const executiveResponse = await request(baseUrl, '/api/oos/dashboard', { actor: executive });
+    assert.equal(executiveResponse.status, 200);
+    for (const actor of [manager, fto]) {
       const response = await request(baseUrl, '/api/oos/dashboard', { actor });
       assert.equal(response.status, 403);
     }
@@ -170,7 +178,7 @@ test('security repair routes enforce identity and authorization', async (t) => {
     const managementOosProfile = await request(baseUrl, `/api/employees/${createdEmployee.employee_id}`, { actor: manager });
     assert.equal(managementOosProfile.status, 404);
     const executiveOosProfile = await request(baseUrl, `/api/employees/${createdEmployee.employee_id}`, { actor: executive });
-    assert.equal(executiveOosProfile.status, 404);
+    assert.equal(executiveOosProfile.status, 200);
     const managementOosEdit = await request(baseUrl, `/api/employees/${createdEmployee.employee_id}`, {
       method: 'PATCH',
       actor: manager,
@@ -198,12 +206,12 @@ test('security repair routes enforce identity and authorization', async (t) => {
     });
     assert.equal(managementTransfer.status, 403);
 
-    const executiveTransfer = await request(baseUrl, `/api/employees/${employeeB.employeeId}/transfer`, {
+    const executiveTransfer = await request(baseUrl, `/api/employees/${employeeA.employeeId}/transfer`, {
       method: 'POST',
       actor: executive,
       body: { newDivision: 'OOS' }
     });
-    assert.equal(executiveTransfer.status, 403);
+    assert.equal(executiveTransfer.status, 200);
   });
 
   await t.test('employees cannot view or change another employee shift; duplicates are rejected', async () => {
@@ -302,6 +310,40 @@ test('security repair routes enforce identity and authorization', async (t) => {
     assert.equal(db.prepare('SELECT status FROM employees WHERE id = ?').get(employeeB.employeeId).status, 'Active');
   });
 
+  await t.test('management cannot approve their own LOA or roadwork requests', async () => {
+    db.prepare(`
+      INSERT INTO loa_requests (request_id, employee_id, reason, start_date, expected_return, status)
+      VALUES ('SEC-LOA-SELF', ?, 'test request', '2099-01-01', '2099-01-02', 'Pending')
+    `).run(manager.employeeId);
+
+    const loaReview = await request(baseUrl, '/api/loa/action', {
+      method: 'POST',
+      actor: manager,
+      body: { requestId: 'SEC-LOA-SELF', action: 'approve' }
+    });
+    assert.equal(loaReview.status, 403);
+    assert.equal(db.prepare(`SELECT status FROM loa_requests WHERE request_id = 'SEC-LOA-SELF'`).get().status, 'Pending');
+    assert.equal(db.prepare('SELECT status FROM employees WHERE id = ?').get(manager.employeeId).status, 'Active');
+
+    db.prepare(`
+      INSERT INTO roadwork_requests (request_id, employee_id, location, work_type, description, status)
+      VALUES ('SEC-RW-SELF', ?, 'Test location', 'Lane Restriction', 'Test plan', 'Pending Approval')
+    `).run(manager.employeeId);
+
+    const roadworkReview = await request(baseUrl, '/api/roadwork/SEC-RW-SELF/review', {
+      method: 'POST',
+      actor: manager,
+      body: { status: 'Approved' }
+    });
+    assert.equal(roadworkReview.status, 403);
+    assert.equal(db.prepare(`SELECT status FROM roadwork_requests WHERE request_id = 'SEC-RW-SELF'`).get().status, 'Pending Approval');
+    assert.equal(db.prepare(`
+      SELECT count(*) as count FROM roadwork_approvals
+      WHERE request_id = (SELECT id FROM roadwork_requests WHERE request_id = 'SEC-RW-SELF')
+    `).get().count, 0);
+    assert.equal(db.prepare(`SELECT count(*) as count FROM schedules WHERE schedule_id = 'SCH-SEC-RW-SELF'`).get().count, 0);
+  });
+
   await t.test('employee document listing applies rank, division, OOS, FTO, and private visibility rules', async () => {
     addDocument('SEC-DOC-PUBLIC', { isPublic: 1 });
     addDocument('SEC-DOC-PRIVATE', { isPublic: 0 });
@@ -320,7 +362,7 @@ test('security repair routes enforce identity and authorization', async (t) => {
 
     const executiveResponse = await request(baseUrl, '/api/operations/documents', { actor: executive });
     const executiveIds = (await executiveResponse.json()).map((document) => document.doc_id);
-    assert(!executiveIds.includes('SEC-DOC-OOS'));
+    assert(executiveIds.includes('SEC-DOC-OOS')); // Executive can see OOS documents via canReviewOOS
 
     const ftoResponse = await request(baseUrl, '/api/operations/documents', { actor: fto });
     const ftoIds = (await ftoResponse.json()).map((document) => document.doc_id);
@@ -335,6 +377,26 @@ test('security repair routes enforce identity and authorization', async (t) => {
     const managerIds = (await managerResponse.json()).map((document) => document.doc_id);
     assert(managerIds.includes('SEC-DOC-PRIVATE'));
     assert(!managerIds.includes('SEC-DOC-OOS'));
+  });
+
+  await t.test('executive without OOS membership can access OOS documents via canReviewOOS', async () => {
+    const execWithoutOOS = createActor({
+      code: 'EXEC-DOC', discordId: 'EXEC-DOC-999', rank: 'Director', division: 'HOD', isExecutive: 1
+    });
+    addDocument('SEC-DOC-OOS-EXEC', { divisionCode: 'OOS', isPublic: 1 });
+
+    const response = await request(baseUrl, '/api/operations/documents', { actor: execWithoutOOS });
+    assert.equal(response.status, 200);
+    const ids = (await response.json()).map((document) => document.doc_id);
+    assert(ids.includes('SEC-DOC-OOS-EXEC'));
+  });
+
+  await t.test('ordinary DOT management cannot access OOS documents', async () => {
+    const response = await request(baseUrl, '/api/operations/documents', { actor: manager });
+    assert.equal(response.status, 200);
+    const ids = (await response.json()).map((document) => document.doc_id);
+    assert(!ids.includes('SEC-DOC-OOS'));
+    assert(!ids.includes('SEC-DOC-OOS-EXEC'));
   });
 
   await t.test('executive analytics and audit exports omit OOS data without explicit OOS membership', async () => {
@@ -408,6 +470,46 @@ test('security repair routes enforce identity and authorization', async (t) => {
 
     const leadCanRead = await request(baseUrl, '/api/oos/disciplinary', { actor: oosLead });
     assert.equal(leadCanRead.status, 200);
+  });
+
+  await t.test('a Lead Agent cannot approve both stages of a severe disciplinary action', async () => {
+    const proposal = await request(baseUrl, '/api/oos/disciplinary', {
+      method: 'POST',
+      actor: oosSupervisor,
+      body: {
+        targetEmployeeId: employeeB.employeeId,
+        actionType: 'Suspension',
+        reason: 'Security regression test'
+      }
+    });
+    assert.equal(proposal.status, 201);
+    const { actionId } = await proposal.json();
+
+    const secondaryReview = await request(baseUrl, `/api/oos/disciplinary/${actionId}/review`, {
+      method: 'POST',
+      actor: oosLead,
+      body: { decision: 'approve', stage: 'secondary' }
+    });
+    assert.equal(secondaryReview.status, 200);
+
+    const sameLeadApproval = await request(baseUrl, `/api/oos/disciplinary/${actionId}/review`, {
+      method: 'POST',
+      actor: oosLead,
+      body: { decision: 'approve', stage: 'lead' }
+    });
+    assert.equal(sameLeadApproval.status, 403);
+
+    const action = db.prepare(`
+      SELECT status, secondary_reviewer_id, lead_agent_id
+      FROM disciplinary_actions WHERE action_id = ?
+    `).get(actionId);
+    assert.equal(action.status, 'Pending Lead Agent Approval');
+    assert.equal(action.secondary_reviewer_id, oosLead.employeeId);
+    assert.equal(action.lead_agent_id, null);
+    assert.equal(db.prepare(`
+      SELECT count(*) as count FROM disciplinary_approvals WHERE action_id =
+        (SELECT id FROM disciplinary_actions WHERE action_id = ?)
+    `).get(actionId).count, 1);
   });
 
   await t.test('Discord role reconciliation derives LOA and On Duty roles from employee state', async () => {
@@ -493,5 +595,51 @@ test('security repair routes enforce identity and authorization', async (t) => {
       body: { code: 'test-code', redirectUri: 'https://attacker.example/callback' }
     });
     assert.equal(mismatch.status, 400);
+  });
+
+  await t.test('initial Director setup requires its secret key and remains one-time', async () => {
+    const setupKey = process.env.INITIAL_DIRECTOR_SETUP_KEY;
+    delete process.env.INITIAL_DIRECTOR_SETUP_KEY;
+    const unconfigured = await request(baseUrl, '/api/auth/setup-director', {
+      method: 'POST',
+      body: { username: 'setup-director', password: 'secure-test-password' }
+    });
+    assert.equal(unconfigured.status, 503);
+    process.env.INITIAL_DIRECTOR_SETUP_KEY = setupKey;
+
+    const missingKey = await request(baseUrl, '/api/auth/setup-director', {
+      method: 'POST',
+      body: { username: 'setup-director', password: 'secure-test-password' }
+    });
+    assert.equal(missingKey.status, 403);
+
+    const invalidKey = await request(baseUrl, '/api/auth/setup-director', {
+      method: 'POST',
+      body: { setupKey: 'not-the-setup-key', username: 'setup-director', password: 'secure-test-password' }
+    });
+    assert.equal(invalidKey.status, 403);
+
+    const initialized = await request(baseUrl, '/api/auth/setup-director', {
+      method: 'POST',
+      body: {
+        setupKey: process.env.INITIAL_DIRECTOR_SETUP_KEY,
+        username: 'setup-director',
+        displayName: 'Setup Director',
+        password: 'secure-test-password'
+      }
+    });
+    assert.equal(initialized.status, 200);
+    const setupStatus = await request(baseUrl, '/api/auth/setup-status');
+    assert.equal((await setupStatus.json()).needsInitialSetup, false);
+
+    const secondSetup = await request(baseUrl, '/api/auth/setup-director', {
+      method: 'POST',
+      body: {
+        setupKey: process.env.INITIAL_DIRECTOR_SETUP_KEY,
+        username: 'another-director',
+        password: 'another-secure-password'
+      }
+    });
+    assert.equal(secondSetup.status, 403);
   });
 });

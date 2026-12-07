@@ -15,18 +15,10 @@ function computeOOSPermissions(employee, divisionRoles = {}, isExecutive = false
 
   return {
     isOOS,
-    isOOSSupervisor: isOOS && (
-      isExecutive || OOS_SUPERVISORY_ROLES.has(role) || ['Supervisor', 'Director'].includes(divisionRole)
-    ),
-    isOOSLead: isOOS && (
-      isExecutive || OOS_LEADERSHIP_ROLES.has(role) || divisionRole === 'Director'
-    ),
-    canReviewOOS: Boolean(isOOS && (
-      isExecutive || OOS_SUPERVISORY_ROLES.has(role) || ['Supervisor', 'Director'].includes(divisionRole)
-    )),
-    canLeadOOS: Boolean(isOOS && (
-      isExecutive || OOS_LEADERSHIP_ROLES.has(role) || divisionRole === 'Director'
-    ))
+    isOOSSupervisor: activeEmployee && (isExecutive || (isOOS && (OOS_SUPERVISORY_ROLES.has(role) || ['Supervisor', 'Director'].includes(divisionRole)))),
+    isOOSLead: activeEmployee && (isExecutive || (isOOS && (OOS_LEADERSHIP_ROLES.has(role) || divisionRole === 'Director'))),
+    canReviewOOS: Boolean(activeEmployee && (isExecutive || (isOOS && (OOS_SUPERVISORY_ROLES.has(role) || ['Supervisor', 'Director'].includes(divisionRole))))),
+    canLeadOOS: Boolean(activeEmployee && (isExecutive || (isOOS && (OOS_LEADERSHIP_ROLES.has(role) || divisionRole === 'Director'))))
   };
 }
 

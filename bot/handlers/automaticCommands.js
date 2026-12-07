@@ -1,6 +1,6 @@
 const { EmbedBuilder } = require('discord.js');
 
-const DISCORD_ID_PATTERN = /^\d{17,20}$/;
+const DISCORD_ID_PATTERN = /^\d{15,22}$/;
 
 function getChannelMention(config, key, guild, fallbackName) {
   const channelId = config[key];
@@ -84,7 +84,14 @@ async function handleAutomaticCommand(message, commandName, args = [], config = 
   if (commandName === 'infotraining') {
     const roleIds = [config.ROLE_MANAGEMENT, config.ROLE_EXECUTIVE]
       .filter(roleId => DISCORD_ID_PATTERN.test(String(roleId || '')));
-    if (roleIds.length === 0 || !hasManagementPlus(message.member, config)) return true;
+    if (roleIds.length === 0) {
+      await message.reply('I could not verify management permissions. Set ROLE_MANAGEMENT or ROLE_EXECUTIVE in bot/.env.');
+      return true;
+    }
+    if (!hasManagementPlus(message.member, config)) {
+      await message.reply('You do not have permission to use this command.');
+      return true;
+    }
 
     const embed = buildTrainingEmbed(config, message.guild);
     if (!embed) {

@@ -138,8 +138,14 @@ function seedDefaults(db) {
     INSERT OR IGNORE INTO discord_role_mappings (name, role_id, category, rank_level, description)
     VALUES (?, ?, ?, ?, ?)
   `);
+  const fillMissingRoleMap = db.prepare(`
+    UPDATE discord_role_mappings
+    SET role_id = ?
+    WHERE name = ? AND (role_id IS NULL OR role_id = '') AND ? != ''
+  `);
   for (const rm of roleMappings) {
     insertRoleMap.run(rm.name, rm.id, rm.cat, rm.level, rm.desc);
+    fillMissingRoleMap.run(rm.id, rm.name, rm.id);
   }
   db.prepare(`UPDATE discord_role_mappings SET category = 'status' WHERE name IN ('On Duty', 'LOA')`).run();
   db.prepare(`UPDATE discord_role_mappings SET category = 'division' WHERE name IN ('OOS', 'FTO', 'HOD', 'COD', 'DCC', 'CCD')`).run();
@@ -162,8 +168,14 @@ function seedDefaults(db) {
     INSERT OR IGNORE INTO discord_channel_mappings (name, channel_id, guild_id, description)
     VALUES (?, ?, ?, ?)
   `);
+  const fillMissingChannelMap = db.prepare(`
+    UPDATE discord_channel_mappings
+    SET channel_id = ?
+    WHERE name = ? AND (channel_id IS NULL OR channel_id = '') AND ? != ''
+  `);
   for (const ch of channelMappings) {
     insertChanMap.run(ch.name, ch.id, ch.guild, ch.desc);
+    fillMissingChannelMap.run(ch.id, ch.name, ch.id);
   }
 
   // 5. System Settings (preserving existing 8 keys, adding missing extended configs)
@@ -237,6 +249,26 @@ function seedDefaults(db) {
   `);
   for (const s of settings) {
     insertSetting.run(s.key, s.value, s.category, s.desc);
+  }
+
+  // 5b. Default website content (CMS seed for public portal text)
+  const websiteContent = [
+    { key: 'home.hero.title', value: 'Lakeview Department of Transportation', type: 'text', section: 'home', desc: 'Home page hero title' },
+    { key: 'home.hero.badge', value: 'Lakeview City Roleplay • Official Operations Portal', type: 'text', section: 'home', desc: 'Home page hero badge' },
+    { key: 'home.hero.subtitle', value: 'Centralized operations portal for roadway maintenance, traffic incident response, Field Training Bureau operations, fleet coordination, and public safety across Lakeview City.', type: 'text', section: 'home', desc: 'Home page hero subtitle' },
+    { key: 'about.director_message', value: '"Welcome to the Lakeview City Department of Transportation. Our mission is to maintain safe, reliable infrastructure, respond professionally to incidents, and support our operators with clear standards and modern operational tooling."', type: 'text', section: 'about', desc: 'About page director message' },
+    { key: 'about.director_name', value: 'hypol17', type: 'text', section: 'about', desc: 'About page director name' },
+    { key: 'leadership.director', value: 'hypol17', type: 'text', section: 'leadership', desc: 'Leadership: Director name' },
+    { key: 'leadership.trial_manager', value: 'Liam', type: 'text', section: 'leadership', desc: 'Leadership: Trial Manager name' },
+    { key: 'leadership.field_supervisor', value: 'Maxx', type: 'text', section: 'leadership', desc: 'Leadership: Field Supervisory name' }
+  ];
+
+  const insertContent = db.prepare(`
+    INSERT OR IGNORE INTO website_content (content_key, content_value, content_type, section)
+    VALUES (?, ?, ?, ?)
+  `);
+  for (const c of websiteContent) {
+    insertContent.run(c.key, c.value, c.type, c.section);
   }
 
   // 6. Application Categories

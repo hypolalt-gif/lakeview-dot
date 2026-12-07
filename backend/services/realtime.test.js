@@ -14,7 +14,7 @@ process.env.INTERNAL_API_KEY = 'phase2-realtime-internal-key-not-for-production-
 const db = require('../database');
 const { initWebSocket, broadcast } = require('./realtime');
 
-function createActor({ code, discordId, division = 'HOD', isOos = 0, isFto = 0 }) {
+function createActor({ code, discordId, division = 'HOD', isOos = 0, isFto = 0, oosRole = null }) {
   const user = db.prepare(`
     INSERT INTO users (discord_id, discord_username, username, is_active)
     VALUES (?, ?, ?, 1)
@@ -22,9 +22,9 @@ function createActor({ code, discordId, division = 'HOD', isOos = 0, isFto = 0 }
   const employee = db.prepare(`
     INSERT INTO employees (
       employee_id, user_id, discord_id, discord_username, display_name, rank, division,
-      status, training_status, is_oos, is_fto
-    ) VALUES (?, ?, ?, ?, ?, 'Operator', ?, 'Active', 'Completed', ?, ?)
-  `).run(code, user.lastInsertRowid, discordId, code, code, division, isOos, isFto);
+      status, training_status, is_oos, oos_role, is_fto
+    ) VALUES (?, ?, ?, ?, ?, 'Operator', ?, 'Active', 'Completed', ?, ?, ?)
+  `).run(code, user.lastInsertRowid, discordId, code, code, division, isOos, oosRole, isFto);
   return { userId: Number(user.lastInsertRowid), employeeId: Number(employee.lastInsertRowid), discordId };
 }
 
@@ -83,7 +83,7 @@ test('WebSocket connections and private events require authorized recipients', a
   const employee = createActor({ code: 'WS-EMP', discordId: '111111111111111111' });
   const otherEmployee = createActor({ code: 'WS-OTHER', discordId: '222222222222222222' });
   const oosMember = createActor({
-    code: 'WS-OOS', discordId: '333333333333333333', division: 'OOS', isOos: 1
+    code: 'WS-OOS', discordId: '333333333333333333', division: 'OOS', isOos: 1, oosRole: 'Lead Agent'
   });
   const ftoMember = createActor({
     code: 'WS-FTO', discordId: '444444444444444444', division: 'FTO', isFto: 1

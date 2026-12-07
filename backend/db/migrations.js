@@ -588,6 +588,30 @@ function runMigrations(db) {
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TABLE IF NOT EXISTS website_content (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      content_key TEXT UNIQUE NOT NULL,
+      content_value TEXT NOT NULL,
+      content_type TEXT DEFAULT 'text',
+      section TEXT DEFAULT 'general',
+      is_published INTEGER DEFAULT 1,
+      version INTEGER DEFAULT 1,
+      updated_by INTEGER REFERENCES employees(id),
+      updated_by_name TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS website_content_versions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      content_key TEXT NOT NULL,
+      content_value TEXT NOT NULL,
+      version INTEGER NOT NULL,
+      updated_by INTEGER REFERENCES employees(id),
+      updated_by_name TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE TABLE IF NOT EXISTS discord_role_mappings (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT UNIQUE NOT NULL,
@@ -641,6 +665,254 @@ function runMigrations(db) {
       used INTEGER DEFAULT 0,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
+
+    CREATE TABLE IF NOT EXISTS oos_evidence_access_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      log_id TEXT UNIQUE NOT NULL,
+      evidence_id INTEGER NOT NULL REFERENCES oos_evidence(id),
+      accessed_by INTEGER REFERENCES employees(id),
+      accessed_by_discord_id TEXT,
+      action TEXT NOT NULL,
+      ip_address TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- ============================================================================
+    -- Phase 2: Investigation Management Tables
+    -- ============================================================================
+
+    -- Investigative case notes (audited, author + timestamp)
+    CREATE TABLE IF NOT EXISTS oos_case_notes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      note_id TEXT UNIQUE NOT NULL,
+      case_id INTEGER NOT NULL REFERENCES oos_cases(id),
+      author_id INTEGER NOT NULL REFERENCES employees(id),
+      category TEXT DEFAULT 'General',
+      content TEXT NOT NULL,
+      is_private INTEGER DEFAULT 0,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- Case assignment change history
+    CREATE TABLE IF NOT EXISTS oos_case_assignment_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      history_id TEXT UNIQUE NOT NULL,
+      case_id INTEGER NOT NULL REFERENCES oos_cases(id),
+      previous_agent_id INTEGER REFERENCES employees(id),
+      new_agent_id INTEGER REFERENCES employees(id),
+      changed_by INTEGER NOT NULL REFERENCES employees(id),
+      reason TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- Investigative leads
+    CREATE TABLE IF NOT EXISTS oos_case_leads (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      lead_id TEXT UNIQUE NOT NULL,
+      case_id INTEGER NOT NULL REFERENCES oos_cases(id),
+      title TEXT NOT NULL,
+      description TEXT,
+      status TEXT DEFAULT 'Open',
+      assigned_to INTEGER REFERENCES employees(id),
+      linked_evidence_id INTEGER REFERENCES oos_evidence(id),
+      resolved_at TEXT,
+      resolved_by INTEGER REFERENCES employees(id),
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- Case findings linked to evidence
+    CREATE TABLE IF NOT EXISTS oos_case_findings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      finding_id TEXT UNIQUE NOT NULL,
+      case_id INTEGER NOT NULL REFERENCES oos_cases(id),
+      title TEXT NOT NULL,
+      description TEXT NOT NULL,
+      linked_evidence_id INTEGER REFERENCES oos_evidence(id),
+      recorded_by INTEGER NOT NULL REFERENCES employees(id),
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- Involved individuals in a case
+    CREATE TABLE IF NOT EXISTS oos_case_involved_individuals (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      individual_id TEXT UNIQUE NOT NULL,
+      case_id INTEGER NOT NULL REFERENCES oos_cases(id),
+      full_name TEXT NOT NULL,
+      role_in_case TEXT,
+      employee_id TEXT,
+      contact_info TEXT,
+      notes TEXT,
+      added_by INTEGER NOT NULL REFERENCES employees(id),
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- Case tasks
+    CREATE TABLE IF NOT EXISTS oos_case_tasks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      task_id TEXT UNIQUE NOT NULL,
+      case_id INTEGER NOT NULL REFERENCES oos_cases(id),
+      title TEXT NOT NULL,
+      description TEXT,
+      status TEXT DEFAULT 'Open',
+      priority TEXT DEFAULT 'Normal',
+      assigned_to INTEGER REFERENCES employees(id),
+      due_date TEXT,
+      completed_at TEXT,
+      completed_by INTEGER REFERENCES employees(id),
+      created_by INTEGER NOT NULL REFERENCES employees(id),
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- Case handover records
+    CREATE TABLE IF NOT EXISTS oos_case_handovers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      handover_id TEXT UNIQUE NOT NULL,
+      case_id INTEGER NOT NULL REFERENCES oos_cases(id),
+      from_agent_id INTEGER NOT NULL REFERENCES employees(id),
+      to_agent_id INTEGER NOT NULL REFERENCES employees(id),
+      to_supervisor_id INTEGER REFERENCES employees(id),
+      summary TEXT NOT NULL,
+      outstanding_tasks TEXT DEFAULT '[]',
+      outstanding_leads TEXT DEFAULT '[]',
+      pending_interviews TEXT DEFAULT '[]',
+      status TEXT DEFAULT 'Pending',
+      confirmed_at TEXT,
+      confirmed_by INTEGER REFERENCES employees(id),
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      completed_at TEXT
+    );
+
+    -- Case interviews
+    CREATE TABLE IF NOT EXISTS oos_case_interviews (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      interview_id TEXT UNIQUE NOT NULL,
+      case_id INTEGER NOT NULL REFERENCES oos_cases(id),
+      title TEXT NOT NULL,
+      participant_name TEXT NOT NULL,
+      participant_role TEXT,
+      interview_date TEXT,
+      location TEXT,
+      method TEXT,
+      interviewer_id INTEGER NOT NULL REFERENCES employees(id),
+      status TEXT DEFAULT 'Scheduled',
+      notes TEXT,
+      supporting_evidence_ids TEXT DEFAULT '[]',
+      outcome TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- Case closure requests
+    CREATE TABLE IF NOT EXISTS oos_case_closure_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      closure_id TEXT UNIQUE NOT NULL,
+      case_id INTEGER NOT NULL REFERENCES oos_cases(id),
+      requested_by INTEGER NOT NULL REFERENCES employees(id),
+      closure_summary TEXT NOT NULL,
+      outstanding_items TEXT DEFAULT '[]',
+      status TEXT DEFAULT 'Pending Review',
+      reviewer_id INTEGER REFERENCES employees(id),
+      reviewer_decision TEXT,
+      reviewer_notes TEXT,
+      reviewed_at TEXT,
+      rejection_reason TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_oos_case_notes_case ON oos_case_notes(case_id);
+    CREATE INDEX IF NOT EXISTS idx_oos_case_assignment_history_case ON oos_case_assignment_history(case_id);
+    CREATE INDEX IF NOT EXISTS idx_oos_case_leads_case ON oos_case_leads(case_id);
+    CREATE INDEX IF NOT EXISTS idx_oos_case_findings_case ON oos_case_findings(case_id);
+    CREATE INDEX IF NOT EXISTS idx_oos_case_involved_case ON oos_case_involved_individuals(case_id);
+    CREATE INDEX IF NOT EXISTS idx_oos_case_tasks_case ON oos_case_tasks(case_id);
+    CREATE INDEX IF NOT EXISTS idx_oos_case_handovers_case ON oos_case_handovers(case_id);
+    CREATE INDEX IF NOT EXISTS idx_oos_case_interviews_case ON oos_case_interviews(case_id);
+    CREATE INDEX IF NOT EXISTS idx_oos_case_closure_requests_case ON oos_case_closure_requests(case_id);
+
+    -- ============================================================================
+    -- Phase 3: Forensics & Evidence Intelligence Tables
+    -- ============================================================================
+
+    -- Chain of custody records
+    CREATE TABLE IF NOT EXISTS oos_evidence_custody (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      custody_id TEXT UNIQUE NOT NULL,
+      evidence_id INTEGER NOT NULL REFERENCES oos_evidence(id),
+      from_custodian_id INTEGER REFERENCES employees(id),
+      to_custodian_id INTEGER NOT NULL REFERENCES employees(id),
+      transfer_type TEXT NOT NULL DEFAULT 'Transfer',
+      reason TEXT NOT NULL,
+      notes TEXT,
+      status TEXT NOT NULL DEFAULT 'Pending',
+      confirmed_at TEXT,
+      confirmed_by INTEGER REFERENCES employees(id),
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      completed_at TEXT
+    );
+
+    -- Forensic annotations on evidence
+    CREATE TABLE IF NOT EXISTS oos_evidence_annotations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      annotation_id TEXT UNIQUE NOT NULL,
+      evidence_id INTEGER NOT NULL REFERENCES oos_evidence(id),
+      category TEXT NOT NULL DEFAULT 'General',
+      content TEXT NOT NULL,
+      author_id INTEGER NOT NULL REFERENCES employees(id),
+      linked_finding_id INTEGER REFERENCES oos_case_findings(id),
+      linked_report_id INTEGER REFERENCES investigation_reports(id),
+      previous_content TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- Evidence relationships (evidence-to-case, evidence-to-finding, evidence-to-report, evidence-to-evidence)
+    CREATE TABLE IF NOT EXISTS oos_evidence_relationships (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      relationship_id TEXT UNIQUE NOT NULL,
+      source_evidence_id INTEGER NOT NULL REFERENCES oos_evidence(id),
+      target_type TEXT NOT NULL DEFAULT 'case',
+      target_id INTEGER NOT NULL,
+      target_case_id INTEGER REFERENCES oos_cases(id),
+      relationship_type TEXT NOT NULL DEFAULT 'Related',
+      description TEXT,
+      added_by INTEGER NOT NULL REFERENCES employees(id),
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- Evidence hash verification records
+    CREATE TABLE IF NOT EXISTS oos_evidence_verification (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      verification_id TEXT UNIQUE NOT NULL,
+      evidence_id INTEGER NOT NULL REFERENCES oos_evidence(id),
+      stored_hash TEXT NOT NULL,
+      calculated_hash TEXT NOT NULL,
+      match_result INTEGER NOT NULL DEFAULT 1,
+      verified_by INTEGER NOT NULL REFERENCES employees(id),
+      verified_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      notes TEXT
+    );
+
+    -- Evidence manifests
+    CREATE TABLE IF NOT EXISTS oos_evidence_manifests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      manifest_id TEXT UNIQUE NOT NULL,
+      case_id INTEGER REFERENCES oos_cases(id),
+      generated_by INTEGER NOT NULL REFERENCES employees(id),
+      export_format TEXT NOT NULL DEFAULT 'csv',
+      record_count INTEGER DEFAULT 0,
+      file_path TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_oos_evidence_custody_evidence ON oos_evidence_custody(evidence_id);
+    CREATE INDEX IF NOT EXISTS idx_oos_evidence_custody_status ON oos_evidence_custody(status);
+    CREATE INDEX IF NOT EXISTS idx_oos_evidence_annotations_evidence ON oos_evidence_annotations(evidence_id);
+    CREATE INDEX IF NOT EXISTS idx_oos_evidence_relationships_source ON oos_evidence_relationships(source_evidence_id);
+    CREATE INDEX IF NOT EXISTS idx_oos_evidence_verification_evidence ON oos_evidence_verification(evidence_id);
+    CREATE INDEX IF NOT EXISTS idx_oos_evidence_manifests_case ON oos_evidence_manifests(case_id);
   `);
 
   // Safely extend any pre-existing tables
@@ -659,6 +931,10 @@ function runMigrations(db) {
 
   addColumnIfMissing(db, 'certifications', 'status', "TEXT DEFAULT 'Active'");
 
+  addColumnIfMissing(db, 'disciplinary_actions', 'executive_override', 'INTEGER DEFAULT 0');
+  addColumnIfMissing(db, 'disciplinary_actions', 'executive_override_reason', 'TEXT');
+  addColumnIfMissing(db, 'disciplinary_actions', 'executive_override_at', 'TEXT');
+
   addColumnIfMissing(db, 'oos_cases', 'subject_name', 'TEXT');
   addColumnIfMissing(db, 'oos_cases', 'priority', "TEXT DEFAULT 'Normal'");
   addColumnIfMissing(db, 'oos_cases', 'outcome', 'TEXT');
@@ -666,6 +942,15 @@ function runMigrations(db) {
   addColumnIfMissing(db, 'oos_evidence', 'evidence_id', 'TEXT');
   addColumnIfMissing(db, 'oos_evidence', 'discord_message_link', 'TEXT');
   addColumnIfMissing(db, 'oos_evidence', 'is_restricted', 'INTEGER DEFAULT 1');
+
+  addColumnIfMissing(db, 'oos_evidence', 'file_name', 'TEXT');
+  addColumnIfMissing(db, 'oos_evidence', 'file_path', 'TEXT');
+  addColumnIfMissing(db, 'oos_evidence', 'file_size', 'INTEGER');
+  addColumnIfMissing(db, 'oos_evidence', 'mime_type', 'TEXT');
+  addColumnIfMissing(db, 'oos_evidence', 'disk_hash', 'TEXT');
+  addColumnIfMissing(db, 'oos_evidence', 'original_discord_message_id', 'TEXT');
+  addColumnIfMissing(db, 'oos_evidence', 'access_count', 'INTEGER DEFAULT 0');
+  addColumnIfMissing(db, 'oos_evidence', 'last_accessed_at', 'TEXT');
 
   addColumnIfMissing(db, 'notifications', 'notification_id', 'TEXT');
   addColumnIfMissing(db, 'notifications', 'recipient_discord_id', 'TEXT');
@@ -788,9 +1073,366 @@ function runMigrations(db) {
     CREATE INDEX IF NOT EXISTS idx_sync_status ON pending_sync_tasks(status, next_retry_at);
     CREATE INDEX IF NOT EXISTS idx_oos_cases_status ON oos_cases(status);
     CREATE INDEX IF NOT EXISTS idx_disciplinary_status ON disciplinary_actions(status);
+    CREATE INDEX IF NOT EXISTS idx_website_content_key ON website_content(content_key);
+    CREATE INDEX IF NOT EXISTS idx_website_content_section ON website_content(section);
+    CREATE INDEX IF NOT EXISTS idx_website_content_published ON website_content(is_published);
+    CREATE INDEX IF NOT EXISTS idx_website_content_versions_key ON website_content_versions(content_key);
   `);
 
+  // ============================================================================
+  // OOS Simulation Center tables (Phase 2B-4B)
+  // Completely isolated from real OOS cases, evidence, reports, and disciplinary actions.
+  // ============================================================================
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS simulation_scenarios (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scenario_id TEXT UNIQUE NOT NULL,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL,
+      description TEXT NOT NULL,
+      difficulty TEXT NOT NULL DEFAULT 'Intermediate',
+      subject_info TEXT NOT NULL DEFAULT '{}',
+      initial_complaint TEXT NOT NULL,
+      witness_statements TEXT NOT NULL DEFAULT '[]',
+      available_evidence TEXT NOT NULL DEFAULT '[]',
+      investigation_objectives TEXT NOT NULL DEFAULT '[]',
+      procedural_considerations TEXT NOT NULL DEFAULT '[]',
+      correct_findings TEXT NOT NULL DEFAULT '[]',
+      evaluation_criteria TEXT NOT NULL DEFAULT '{}',
+      is_enabled INTEGER DEFAULT 1,
+      created_by INTEGER REFERENCES employees(id),
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS simulation_attempts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      attempt_id TEXT UNIQUE NOT NULL,
+      scenario_id TEXT NOT NULL REFERENCES simulation_scenarios(id),
+      investigator_id INTEGER NOT NULL REFERENCES employees(id),
+      category TEXT NOT NULL,
+      difficulty TEXT NOT NULL,
+      completion_date TEXT DEFAULT CURRENT_TIMESTAMP,
+      overall_score INTEGER NOT NULL DEFAULT 0,
+      category_scores TEXT NOT NULL DEFAULT '{}',
+      feedback TEXT,
+      improvement_recommendations TEXT NOT NULL DEFAULT '[]',
+      attempt_number INTEGER NOT NULL DEFAULT 1,
+      evaluation_type TEXT NOT NULL DEFAULT 'rule-based',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS simulation_sessions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id TEXT UNIQUE NOT NULL,
+      attempt_id TEXT REFERENCES simulation_attempts(attempt_id),
+      investigator_id INTEGER NOT NULL REFERENCES employees(id),
+      scenario_id INTEGER NOT NULL REFERENCES simulation_scenarios(id),
+      stage TEXT NOT NULL DEFAULT 'landing',
+      notes TEXT NOT NULL DEFAULT '[]',
+      evidence_reviewed TEXT NOT NULL DEFAULT '[]',
+      witnesses_interviewed TEXT NOT NULL DEFAULT '[]',
+      report_findings TEXT,
+      report_recommendation TEXT,
+      submitted INTEGER DEFAULT 0,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_simulation_scenarios_category ON simulation_scenarios(category);
+    CREATE INDEX IF NOT EXISTS idx_simulation_scenarios_enabled ON simulation_scenarios(is_enabled);
+    CREATE INDEX IF NOT EXISTS idx_simulation_attempts_investigator ON simulation_attempts(investigator_id);
+    CREATE INDEX IF NOT EXISTS idx_simulation_attempts_scenario ON simulation_attempts(scenario_id);
+    CREATE INDEX IF NOT EXISTS idx_simulation_sessions_investigator ON simulation_sessions(investigator_id);
+  `);
+
+  // Seed default fictional scenarios if none exist
+  const existingScenarios = db.prepare('SELECT count(*) as c FROM simulation_scenarios').get().c;
+  if (existingScenarios === 0) {
+    const insertScenario = db.prepare(`
+      INSERT INTO simulation_scenarios
+        (scenario_id, title, category, difficulty, description, subject_info, initial_complaint,
+         witness_statements, available_evidence, investigation_objectives, procedural_considerations,
+         correct_findings, evaluation_criteria, created_by, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    `);
+
+    const scenarios = [
+      {
+        scenario_id: 'SIM-001',
+        title: 'Alleged Misuse of Department Vehicle',
+        category: 'Employee Misconduct',
+        difficulty: 'Beginner',
+        subject_info: JSON.stringify({
+          name: 'J. Reynolds',
+          employee_id: 'SIM-2024-001',
+          rank: 'Senior Operator',
+          division: 'HOD',
+          status: 'Active',
+          fictional: true
+        }),
+        initial_complaint: 'A civilian reported that a Lakeview DOT vehicle was seen parked at a private residence for over 6 hours during a scheduled shift, with the operator allegedly using department fuel for personal errands.',
+        witness_statements: JSON.stringify([
+          {
+            id: 'WS-001',
+            name: 'Civilian Observer',
+            role: 'Witness',
+            statement: 'I saw a DOT truck with number 442 parked in front of 124 Oak Lane all afternoon. The driver got out and went inside the house multiple times. The truck was there from about 10:00 AM until 4:30 PM.',
+            reliability: 'Medium'
+          },
+          {
+            id: 'WS-002',
+            name: 'Fleet Supervisor',
+            role: 'Department',
+            statement: 'Vehicle 442 was assigned to J. Reynolds for the morning shift. Fuel log shows 15 gallons used, which is higher than typical for the assigned route.',
+            reliability: 'High'
+          }
+        ]),
+        available_evidence: JSON.stringify([
+          {
+            id: 'EV-001',
+            type: 'Fuel Log',
+            description: 'Department fuel card transaction records for J. Reynolds showing purchases outside assigned route area.',
+            relevance: 'High',
+            fictional: true
+          },
+          {
+            id: 'EV-002',
+            type: 'GPS Data',
+            description: 'Vehicle telematics showing vehicle 442 stationary at a residential address during shift hours.',
+            relevance: 'High',
+            fictional: true
+          },
+          {
+            id: 'EV-003',
+            type: 'Shift Schedule',
+            description: 'J. Reynolds assigned shift log showing they were scheduled for field patrol during the reported timeframe.',
+            relevance: 'Medium',
+            fictional: true
+          }
+        ]),
+        investigation_objectives: JSON.stringify([
+          'Determine whether the vehicle was used for personal purposes during shift hours',
+          'Verify the operator\u2019s location during the reported timeframe',
+          'Assess whether department fuel policies were violated',
+          'Determine appropriate outcome based on evidence'
+        ]),
+        procedural_considerations: JSON.stringify([
+          'Operator has the right to respond to allegations before final determination',
+          'Fuel misuse violations require documentation per department policy',
+          'Progressive discipline applies for first-time minor violations'
+        ]),
+        correct_findings: JSON.stringify([
+          'Vehicle was stationary at a non-department location during shift hours',
+          'Fuel purchases were made outside the assigned patrol area',
+          'Operator cannot account for time during the reported period',
+          'Department vehicle and fuel use policies were likely violated'
+        ]),
+        evaluation_criteria: JSON.stringify({
+          evidenceHandling: { weight: 20, keyItems: ['EV-001', 'EV-002'], description: 'Reviewed fuel log and GPS data' },
+          investigativeProcedure: { weight: 20, keyItems: ['interview_witness', 'verify_shift'], description: 'Interviewed witnesses and verified shift assignment' },
+          criticalThinking: { weight: 20, keyItems: ['identify_inconsistency'], description: 'Identified discrepancy between claimed duties and observed location' },
+          reportQuality: { weight: 20, keyItems: ['clear_report', 'evidence_based'], description: 'Clear report with evidence-supported conclusions' },
+          decisionMaking: { weight: 20, keyItems: ['proportionate_outcome'], description: 'Recommended proportionate disciplinary outcome' }
+        })
+      },
+      {
+        scenario_id: 'SIM-002',
+        title: 'Conflicting Witness Statements in Traffic Incident',
+        category: 'Conflicting Witness Statements',
+        difficulty: 'Intermediate',
+        subject_info: JSON.stringify({
+          name: 'M. Torres',
+          employee_id: 'SIM-2024-017',
+          rank: 'Operator',
+          division: 'COD',
+          status: 'Active',
+          fictional: true
+        }),
+        initial_complaint: 'Two civilians provided conflicting accounts of a traffic incident involving a Lakeview DOT construction vehicle. One claims the vehicle ran a red light; the other claims the vehicle had the right of way. The operator denies any violation.',
+        witness_statements: JSON.stringify([
+          {
+            id: 'WS-001',
+            name: 'Civilian Observer A',
+            role: 'Witness',
+            statement: 'I saw the DOT truck blow through the red light at Main and 5th. It almost hit my car.',
+            reliability: 'Medium'
+          },
+          {
+            id: 'WS-002',
+            name: 'Civilian Observer B',
+            role: 'Witness',
+            statement: 'The truck had the green light. The other car turned in front of it.',
+            reliability: 'Medium'
+          },
+          {
+            id: 'WS-003',
+            name: 'M. Torres (Operator)',
+            role: 'Subject',
+            statement: 'I had the green light and was proceeding through the intersection normally. The other vehicle turned left in front of me without yielding.',
+            reliability: 'Low'
+          }
+        ]),
+        available_evidence: JSON.stringify([
+          {
+            id: 'EV-001',
+            type: 'Traffic Camera',
+            description: 'Intersection camera footage (partial, obscured by vehicle).',
+            relevance: 'High',
+            fictional: true
+          },
+          {
+            id: 'EV-002',
+            type: 'Dash Cam',
+            description: 'DOT vehicle dash cam recording (SD card recovered).',
+            relevance: 'High',
+            fictional: true
+          },
+          {
+            id: 'EV-003',
+            type: 'Scene Photos',
+            description: 'Photos of vehicle positions and skid marks at the intersection.',
+            relevance: 'Medium',
+            fictional: true
+          }
+        ]),
+        investigation_objectives: JSON.stringify([
+          'Resolve conflicting witness accounts through physical evidence',
+          'Determine whether the operator violated traffic laws',
+          'Assess credibility of each witness statement',
+          'Document findings and recommend outcome'
+        ]),
+        procedural_considerations: JSON.stringify([
+          'Traffic violations require clear evidence before citation',
+          'Conflicting statements must be reconciled with physical evidence',
+          'Operator statements are considered but not determinative'
+        ]),
+        correct_findings: JSON.stringify([
+          'Dash cam footage shows operator had green light',
+          'Civilian Observer A statement contradicted by physical evidence',
+          'Civilian Observer B statement consistent with dash cam',
+          'No traffic violation by the operator identified'
+        ]),
+        evaluation_criteria: JSON.stringify({
+          evidenceHandling: { weight: 20, keyItems: ['EV-002', 'EV-003'], description: 'Reviewed dash cam and scene photos to resolve conflicts' },
+          investigativeProcedure: { weight: 20, keyItems: ['interview_all_witnesses'], description: 'Interviewed all three witnesses including the operator' },
+          criticalThinking: { weight: 20, keyItems: ['identify_inconsistency'], description: 'Identified that Observer A contradicted dash cam evidence' },
+          reportQuality: { weight: 20, keyItems: ['clear_report', 'evidence_based'], description: 'Clear report explaining how conflicts were resolved' },
+          decisionMaking: { weight: 20, keyItems: ['proportionate_outcome'], description: 'Recommended no violation based on evidence' }
+        })
+      },
+      {
+        scenario_id: 'SIM-003',
+        title: 'Unauthorized Access to Restricted Department Records',
+        category: 'Unauthorized Access Allegations',
+        difficulty: 'Advanced',
+        subject_info: JSON.stringify({
+          name: 'S. Chen',
+          employee_id: 'SIM-2024-043',
+          rank: 'Field Supervisor',
+          division: 'HOD',
+          status: 'Active',
+          fictional: true
+        }),
+        initial_complaint: 'An audit flagged that employee S. Chen accessed confidential personnel records outside their assigned division and without a documented business need. The access occurred over a 3-week period.',
+        witness_statements: JSON.stringify([
+          {
+            id: 'WS-001',
+            name: 'Records Manager',
+            role: 'Department',
+            statement: 'The system logs show Chen accessed 14 confidential files across three divisions. None of these files were related to Chen\u2019s assigned duties or open cases.',
+            reliability: 'High'
+          },
+          {
+            id: 'WS-002',
+            name: 'S. Chen (Subject)',
+            role: 'Subject',
+            statement: 'I was cross-referencing records for a roadwork coordination project. I believed I had authorization as a supervisor.',
+            reliability: 'Low'
+          }
+        ]),
+        available_evidence: JSON.stringify([
+          {
+            id: 'EV-001',
+            type: 'Access Logs',
+            description: 'System access logs showing 14 file accesses over 21 days, outside assigned division.',
+            relevance: 'High',
+            fictional: true
+          },
+          {
+            id: 'EV-002',
+            type: 'Policy Document',
+            description: 'Department records access policy requiring documented business need and division alignment.',
+            relevance: 'High',
+            fictional: true
+          },
+          {
+            id: 'EV-003',
+            type: 'Training Records',
+            description: 'Chen completed records handling training 8 months ago.',
+            relevance: 'Medium',
+            fictional: true
+          }
+        ]),
+        investigation_objectives: JSON.stringify([
+          'Determine the scope and duration of unauthorized access',
+          'Assess whether a documented business need existed',
+          'Evaluate the operator\u2019s claim of supervisory authorization',
+          'Determine appropriate disciplinary outcome'
+        ]),
+        procedural_considerations: JSON.stringify([
+          'Unauthorized access to confidential records is a serious policy violation',
+          'Supervisory status does not grant blanket access to all records',
+          'Training completion does not excuse policy violations'
+        ]),
+        correct_findings: JSON.stringify([
+          '14 confidential files accessed outside assigned division',
+          'No documented business need found for the accesses',
+          'Claim of roadwork coordination not supported by any case or assignment records',
+          'Unauthorized access policy violated'
+        ]),
+        evaluation_criteria: JSON.stringify({
+          evidenceHandling: { weight: 20, keyItems: ['EV-001', 'EV-002'], description: 'Reviewed access logs and records access policy' },
+          investigativeProcedure: { weight: 20, keyItems: ['verify_business_need'], description: 'Verified absence of documented business need' },
+          criticalThinking: { weight: 20, keyItems: ['evaluate_claim'], description: 'Evaluated and rejected the supervisory authorization claim' },
+          reportQuality: { weight: 20, keyItems: ['clear_report', 'evidence_based'], description: 'Clear report with evidence-supported conclusions' },
+          decisionMaking: { weight: 20, keyItems: ['proportionate_outcome'], description: 'Recommended proportionate disciplinary outcome' }
+        })
+      }
+    ];
+
+    for (const s of scenarios) {
+      insertScenario.run(
+        s.scenario_id, s.title, s.category, s.difficulty, s.initial_complaint, s.subject_info,
+        s.initial_complaint, s.witness_statements, s.available_evidence,
+        s.investigation_objectives, s.procedural_considerations,
+        s.correct_findings, s.evaluation_criteria,
+        null
+      );
+    }
+  }
+
   db.prepare(`INSERT OR IGNORE INTO migrations (name) VALUES (?)`).run('002_full_dot_schema_aligned');
+
+  // Phase 4: Personnel Intelligence & Management Tables
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS oos_personnel_notes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      note_id TEXT UNIQUE NOT NULL,
+      employee_id INTEGER NOT NULL REFERENCES employees(id),
+      category TEXT NOT NULL DEFAULT 'General',
+      content TEXT NOT NULL,
+      is_private INTEGER DEFAULT 0,
+      author_id INTEGER NOT NULL REFERENCES employees(id),
+      previous_content TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_oos_personnel_notes_employee ON oos_personnel_notes(employee_id);
+    CREATE INDEX IF NOT EXISTS idx_oos_personnel_notes_author ON oos_personnel_notes(author_id);
+  `);
 }
 
 module.exports = { runMigrations };

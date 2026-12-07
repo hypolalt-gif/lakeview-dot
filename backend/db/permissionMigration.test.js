@@ -8,6 +8,7 @@ process.env.DATABASE_PATH = path.join(os.tmpdir(), `lkdot-permission-migration-$
 
 const db = require('../database');
 const { runMigrations } = require('./migrations');
+const { seedDefaults } = require('./seed');
 
 test('permission migration preserves configured values and repairs legacy memberships additively', (t) => {
   t.after(() => {
@@ -72,4 +73,39 @@ test('permission migration preserves configured values and repairs legacy member
   const clockPolicy = JSON.parse(db.prepare(`SELECT value FROM system_settings WHERE key = 'clock_in_eligibility'`).get().value);
   assert.deepEqual(clockPolicy.allowedDivisions, ['HOD', 'DCC']);
   assert.deepEqual(clockPolicy.allowedRanks, ['Operator']);
+
+  const originalRoleHod = process.env.ROLE_HOD;
+  const originalAnnouncements = process.env.CHANNEL_ANNOUNCEMENTS;
+  try {
+    process.env.ROLE_HOD = '999999999999999982';
+    process.env.CHANNEL_ANNOUNCEMENTS = '999999999999999983';
+    db.prepare(`UPDATE discord_role_mappings SET role_id = '' WHERE name = 'HOD'`).run();
+    db.prepare(`UPDATE discord_channel_mappings SET channel_id = '' WHERE name = 'CHANNEL_ANNOUNCEMENTS'`).run();
+    seedDefaults(db);
+    assert.equal(
+      db.prepare(`SELECT role_id FROM discord_role_mappings WHERE name = 'HOD'`).get().role_id,
+      process.env.ROLE_HOD
+    );
+    assert.equal(
+      db.prepare(`SELECT channel_id FROM discord_channel_mappings WHERE name = 'CHANNEL_ANNOUNCEMENTS'`).get().channel_id,
+      process.env.CHANNEL_ANNOUNCEMENTS
+    );
+
+    process.env.ROLE_HOD = '999999999999999984';
+    process.env.CHANNEL_ANNOUNCEMENTS = '999999999999999985';
+    seedDefaults(db);
+    assert.equal(
+      db.prepare(`SELECT role_id FROM discord_role_mappings WHERE name = 'HOD'`).get().role_id,
+      '999999999999999982'
+    );
+    assert.equal(
+      db.prepare(`SELECT channel_id FROM discord_channel_mappings WHERE name = 'CHANNEL_ANNOUNCEMENTS'`).get().channel_id,
+      '999999999999999983'
+    );
+  } finally {
+    if (originalRoleHod === undefined) delete process.env.ROLE_HOD;
+    else process.env.ROLE_HOD = originalRoleHod;
+    if (originalAnnouncements === undefined) delete process.env.CHANNEL_ANNOUNCEMENTS;
+    else process.env.CHANNEL_ANNOUNCEMENTS = originalAnnouncements;
+  }
 });

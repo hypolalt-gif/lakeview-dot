@@ -14,6 +14,14 @@ const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
     );
     console.log('✅ Cleared server commands!');
 
+    if (process.env.OOS_GUILD_ID && process.env.OOS_GUILD_ID !== process.env.DISCORD_GUILD_ID) {
+      await rest.put(
+        Routes.applicationGuildCommands(process.env.DISCORD_CLIENT_ID, process.env.OOS_GUILD_ID),
+        { body: [] }
+      );
+      console.log('✅ Cleared OOS guild commands!');
+    }
+
     // Clear Global commands (just in case)
     await rest.put(
       Routes.applicationCommands(process.env.DISCORD_CLIENT_ID),

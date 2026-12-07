@@ -1,19 +1,26 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, FileText, FolderOpen, Gavel, Lock, Plus, Shield } from 'lucide-react';
+import { AlertTriangle, FileText, FolderOpen, Gavel, Lock, Plus, Shield, Users } from 'lucide-react';
 import { api, type AuthState, formatDateOnly, formatDateTime } from '../lib/api';
-import { AlertBanner, LoadingBlock, Modal, StatCard, StatusBadge } from '../components/UI';
+import { AlertBanner, ConfirmDialog, LoadingBlock, Modal, StatCard, StatusBadge } from '../components/UI';
 
-type OOSInvestigator = { id: number; display_name: string };
+type OOSInvestigator = { id: number; employee_id?: string; display_name: string; discord_id?: string | null; oos_role?: string; rank?: string; status?: string };
 
 export function OOSPortal({ auth, refreshSignal }: { auth: AuthState; refreshSignal: number }) {
-  const [subTab, setSubTab] = useState<'overview' | 'complaints' | 'cases' | 'disciplinary'>('overview');
+  const [subTab, setSubTab] = useState<'overview' | 'complaints' | 'cases' | 'disciplinary' | 'directory'>('overview');
   const [dashboard, setDashboard] = useState<any>(null);
   const [complaints, setComplaints] = useState<any[]>([]);
   const [cases, setCases] = useState<any[]>([]);
   const [actions, setActions] = useState<any[]>([]);
   const [employees, setEmployees] = useState<any[]>([]);
+  const [members, setMembers] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [dirLoading, setDirLoading] = useState(false);
+  const [dirError, setDirError] = useState<string | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const [removeConfirm, setRemoveConfirm] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [addForm, setAddForm] = useState({ employeeId: '', oosRole: 'Trainee Agent' });
 
   // Selected Case Modal
   const [caseDetail, setCaseDetail] = useState<any>(null);
@@ -29,6 +36,7 @@ export function OOSPortal({ auth, refreshSignal }: { auth: AuthState; refreshSig
 
   async function loadAll() {
     setLoading(true);
+    setDirError(null);
     try {
       const [d, cmp, cs, act, emps] = await Promise.all([
         api.get('/api/oos/dashboard').then(r => r.data),
@@ -44,6 +52,15 @@ export function OOSPortal({ auth, refreshSignal }: { auth: AuthState; refreshSig
       setCases(cs);
       setActions(act);
       setEmployees(emps);
+      try {
+        const m = await api.get('/api/oos/members').then(r => r.data);
+        const rows = m && m.members ? m.members : Array.isArray(m) ? m : [];
+        setMembers(rows);
+        setDirError(null);
+      } catch (err: any) {
+        setMembers([]);
+        setDirError(err.response?.data?.error || 'Unable to load the investigator directory.');
+      }
     } catch (err: any) {
       setMsg({ type: 'error', text: err.response?.data?.error || 'OOS authorization required.' });
     } finally {
@@ -53,7 +70,42 @@ export function OOSPortal({ auth, refreshSignal }: { auth: AuthState; refreshSig
 
   useEffect(() => { loadAll(); }, [refreshSignal]);
 
-  if (!auth.permissions?.isOOS) {
+  async function addMember() {
+    setDirLoading(true);
+    setDirError(null);
+    try {
+      await api.post('/api/oos/members', { employee_id: addForm.employeeId, oos_role: addForm.oosRole });
+      setMsg({ type: 'success', text: 'Member added to the OOS directory.' });
+      setAddOpen(false);
+      setAddForm({ employeeId: '', oosRole: 'Trainee Agent' });
+      await loadAll();
+    } catch (err: any) {
+      setDirError(err.response?.data?.error || 'Failed to add member.');
+    } finally {
+      setDirLoading(false);
+    }
+  }
+
+  async function removeMember() {
+    if (!removeConfirm) return;
+    setDirLoading(true);
+    setDirError(null);
+    try {
+      await api.delete(`/api/oos/members/${removeConfirm}`);
+      setMsg({ type: 'success', text: 'Member removed from the OOS directory.' });
+      setRemoveConfirm(null);
+      setRemoving(null);
+      await loadAll();
+    } catch (err: any) {
+      setDirError(err.response?.data?.error || 'Failed to remove member.');
+      setRemoveConfirm(null);
+      setRemoving(null);
+    } finally {
+      setDirLoading(false);
+    }
+  }
+
+  if (!auth.permissions?.isOOS && !auth.permissions?.isExecutive) {
     return (
       <AlertBanner
         type="error"
@@ -79,8 +131,9 @@ export function OOSPortal({ auth, refreshSignal }: { auth: AuthState; refreshSig
     }
   }
 
-  const visibleTabs: Array<'overview' | 'complaints' | 'cases' | 'disciplinary'> = ['overview', 'complaints', 'cases'];
+  const visibleTabs: Array<'overview' | 'complaints' | 'cases' | 'disciplinary' | 'directory'> = ['overview', 'complaints', 'cases'];
   if (auth.permissions.canReviewOOS) visibleTabs.push('disciplinary');
+  if (auth.permissions.isOOSLead || auth.permissions.isExecutive) visibleTabs.push('directory');
 
   return (
     <div className="space-y-6">
@@ -204,6 +257,78 @@ export function OOSPortal({ auth, refreshSignal }: { auth: AuthState; refreshSig
               </div>
             </div>
           )}
+
+          {subTab === 'directory' && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-bold text-sm uppercase tracking-tight text-slate-500 flex items-center gap-2"><Users size={16} className="text-purple-600" /> Confidential Investigator Directory</h3>
+                  <p className="text-xs text-slate-500">Officially registered OOS members. Directory access and membership changes are restricted to OOS Lead Agents, Department Oversight, and Executive Board.</p>
+                </div>
+                {(auth.permissions.isOOSLead || auth.permissions.isExecutive) && (
+                  <button
+                    onClick={() => { setAddOpen(true); setDirError(null); }}
+                    disabled={dirLoading}
+                    className="px-4 py-2 bg-purple-700 text-white text-xs font-bold rounded flex items-center gap-1.5 disabled:opacity-70"
+                  >
+                    {dirLoading ? 'Adding...' : <Plus size={14} />} Add Member
+                  </button>
+                )}
+              </div>
+
+              {dirError && <AlertBanner type="error" message={dirError} onClose={() => setDirError(null)} />}
+
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 text-xs">
+                {members.length === 0 ? (
+                  <div className="py-10 text-center">
+                    <p className="text-slate-500 text-sm">No registered OOS investigators in the directory.</p>
+                    <p className="text-[10px] text-slate-400 mt-1">Use "Add Member" to enroll an employee in OOS.</p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-200 dark:border-slate-800">
+                          <th className="p-3 text-slate-500 font-semibold text-[10px] uppercase">Employee</th>
+                          <th className="p-3 text-slate-500 font-semibold text-[10px] uppercase">Employee ID</th>
+                          <th className="p-3 text-slate-500 font-semibold text-[10px] uppercase">Discord ID</th>
+                          <th className="p-3 text-slate-500 font-semibold text-[10px] uppercase">OOS Rank</th>
+                          <th className="p-3 text-slate-500 font-semibold text-[10px] uppercase">Rank</th>
+                          <th className="p-3 text-slate-500 font-semibold text-[10px] uppercase">Status</th>
+                          {(auth.permissions.isOOSLead || auth.permissions.isExecutive) && (
+                            <th className="p-3 text-slate-500 font-semibold text-[10px] uppercase">Action</th>
+                          )}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {members.map((m) => (
+                          <tr key={m.id} className="border-b border-slate-100 dark:border-slate-800/50 hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                            <td className="p-3">{m.display_name}</td>
+                            <td className="p-3 font-mono">{m.employee_id}</td>
+                            <td className="p-3 font-mono text-slate-500">{m.discord_id || '—'}</td>
+                            <td className="p-3">{m.oos_role || 'Agent'}</td>
+                            <td className="p-3">{m.rank || '—'}</td>
+                            <td className="p-3"><StatusBadge status={m.status} /></td>
+                            {(auth.permissions.isOOSLead || auth.permissions.isExecutive) && (
+                              <td className="p-3">
+                                <button
+                                  onClick={() => { setRemoving(m.id); setRemoveConfirm(m.id); }}
+                                  disabled={removing === m.id}
+                                  className="px-3 py-1 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-bold rounded border border-rose-200 dark:border-rose-800 disabled:opacity-50"
+                                >
+                                  {removing === m.id ? 'Removing...' : 'Remove'}
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </>
       )}
 
@@ -316,6 +441,52 @@ export function OOSPortal({ auth, refreshSignal }: { auth: AuthState; refreshSig
           <button type="submit" className="w-full py-2 bg-rose-600 text-white font-bold rounded">Submit Proposal for Secondary Review</button>
         </form>
       </Modal>
+
+      {/* Add OOS Member Modal */}
+      <Modal open={addOpen} title="Add OOS Investigator" onClose={() => setAddOpen(false)} maxWidth="max-w-md">
+        <form onSubmit={async (e) => { e.preventDefault(); await addMember(); }} className="space-y-3 text-xs">
+          <div>
+            <p className="font-bold uppercase text-slate-500 text-[10px] mb-2">Employee</p>
+            <select required value={addForm.employeeId} onChange={e => setAddForm({ ...addForm, employeeId: e.target.value })} className="w-full p-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+              <option value="">Select an employee...</option>
+              {employees
+                .filter((e: any) => !e.is_oos)
+                .sort((a: any, b: any) => String(a.display_name).localeCompare(String(b.display_name)))
+                .map((e: any) => (
+                  <option key={e.id} value={e.employee_id}>{e.display_name} ({e.employee_id})</option>
+                ))}
+            </select>
+          </div>
+          <div>
+            <p className="font-bold uppercase text-slate-500 text-[10px] mb-2">OOS Rank</p>
+            <select value={addForm.oosRole} onChange={e => setAddForm({ ...addForm, oosRole: e.target.value })} className="w-full p-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+              <option>Trainee Agent</option>
+              <option>Agent</option>
+              <option>Senior Agent</option>
+              <option>Supervisory Agent</option>
+              <option>Supervisor</option>
+              <option>Lead Agent</option>
+              <option>Department Oversight</option>
+            </select>
+          </div>
+          <p className="text-[10px] text-slate-500">Enrolling a member grants them OOS portal access. Removing a member revokes that access. All changes are audit logged.</p>
+          <div className="flex justify-end gap-2 pt-2">
+            <button onClick={() => setAddOpen(false)} className="px-4 py-2 text-sm font-semibold rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800">Cancel</button>
+            <button type="submit" disabled={dirLoading || !addForm.employeeId} className="px-4 py-2 text-sm font-semibold rounded text-white bg-purple-700 hover:bg-purple-800 disabled:opacity-50">Add Member</button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Remove Member Confirmation */}
+      <ConfirmDialog
+        open={Boolean(removeConfirm)}
+        title="Remove OOS Member"
+        message="Removing this member revokes their OOS access and removes them from the confidential directory. The change is recorded in the audit log."
+        confirmLabel="Remove Member"
+        danger
+        onConfirm={removeMember}
+        onCancel={() => setRemoveConfirm(null)}
+      />
     </div>
   );
 }

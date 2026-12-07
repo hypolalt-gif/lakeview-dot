@@ -1,14 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Activity, Bell, Building2, Calendar, ClipboardList, Clock, Construction,
-  FileText, FolderLock, GraduationCap, LayoutDashboard, LogOut, Menu, Moon,
+  Edit, FileText, FolderLock, GraduationCap, LayoutDashboard, LogOut, Menu, Moon,
   PieChart, Settings, Shield, Sun, Truck, User, Users, X, BarChart3, Megaphone
 } from 'lucide-react';
-import { api, API_URL, formatDateTime, getDiscordAvatarUrl, getRedirectUri, type AuthState } from './lib/api';
+import { api, API_URL, consumeDiscordOAuthState, formatDateTime, getDiscordAvatarUrl, getRedirectUri, type AuthState } from './lib/api';
 import { type PublicPageKey, PublicPortal } from './pages/PublicPortal';
 import { EmployeePortal, type EmployeeTab } from './pages/EmployeePortal';
 import { ManagementPortal, type ManagementTab } from './pages/ManagementPortal';
-import { OOSPortal } from './pages/OOSPortal';
+import { OOSVault } from './pages/OOSVault';
 import { ExecutivePortal, type ExecutiveTab } from './pages/ExecutivePortal';
 
 type PortalTab = EmployeeTab | ManagementTab | ExecutiveTab | 'oos_portal';
@@ -21,6 +21,8 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const [auth, setAuth] = useState<AuthState | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const authCallbackHandled = useRef(false);
   const [failedDiscordAvatarUrl, setFailedDiscordAvatarUrl] = useState<string | null>(null);
   const discordAvatarUrl = getDiscordAvatarUrl(auth?.user);
   const [notifications, setNotifications] = useState<any[]>([]);
@@ -62,6 +64,9 @@ export default function App() {
     const savedToken = localStorage.getItem('token');
 
     if (botLoginCode) {
+      if (authCallbackHandled.current) return;
+      authCallbackHandled.current = true;
+      window.history.replaceState({}, document.title, '/');
       api.post('/api/auth/exchange-code', { code: botLoginCode })
         .then(res => {
           localStorage.setItem('token', res.data.token);
@@ -69,8 +74,20 @@ export default function App() {
           setMode('portal');
           window.history.replaceState({}, document.title, '/');
         })
-        .catch(() => { setPublicPage('login'); });
-    } else if (oauthCode && !savedToken) {
+        .catch(() => {
+          setAuthError('bot_code');
+          setPublicPage('login');
+        });
+    } else if (oauthCode) {
+      if (authCallbackHandled.current) return;
+      authCallbackHandled.current = true;
+      const stateIsValid = consumeDiscordOAuthState(urlParams.get('state'));
+      window.history.replaceState({}, document.title, '/');
+      if (!stateIsValid) {
+        setAuthError('oauth_state');
+        setPublicPage('login');
+        return;
+      }
       api.post('/api/auth/discord-callback', { code: oauthCode, redirectUri: getRedirectUri() })
         .then(res => {
           localStorage.setItem('token', res.data.token);
@@ -78,7 +95,14 @@ export default function App() {
           setMode('portal');
           window.history.replaceState({}, document.title, '/');
         })
-        .catch(() => { setPublicPage('login'); });
+        .catch(() => {
+          setAuthError('discord_oauth');
+          setPublicPage('login');
+        });
+    } else if (urlParams.has('error')) {
+      window.history.replaceState({}, document.title, '/');
+      setAuthError('discord_oauth');
+      setPublicPage('login');
     } else if (savedToken) {
       refreshAuth().then(() => {
         if (localStorage.getItem('token')) setMode('portal');
@@ -92,21 +116,103 @@ export default function App() {
     const wsBase = API_URL.replace(/^http/, 'ws');
     const token = localStorage.getItem('token') || '';
     let ws: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let reconnectAttempts = 0;
+    const maxReconnectAttempts = 10;
+    const processedEvents = new Set<string>();
+    const DEDUP_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
-    try {
-      ws = new WebSocket(`${wsBase}/ws?token=${encodeURIComponent(token)}`);
-      ws.onmessage = () => {
-        setRefreshSignal(s => s + 1);
-        loadNotifications();
-      };
-    } catch {}
+    function connect() {
+      if (!token) return;
+      try {
+        ws = new WebSocket(`${wsBase}/ws?token=${encodeURIComponent(token)}`);
+        ws.onopen = () => {
+          reconnectAttempts = 0;
+          // After (re)connecting, refresh current data to recover missed events
+          setRefreshSignal(s => s + 1);
+          loadNotifications();
+        };
+        ws.onmessage = (event) => {
+          try {
+            const msg = JSON.parse(event.data);
+            if (!msg || !msg.type) return;
+
+            // Deduplicate by event type + timestamp or payload hash
+            const dedupKey = `${msg.type}:${msg.timestamp || ''}`;
+            if (processedEvents.has(dedupKey)) return;
+            processedEvents.add(dedupKey);
+            setTimeout(() => processedEvents.delete(dedupKey), DEDUP_TTL_MS);
+
+            const p = auth?.permissions;
+            const isOOSUser = Boolean(p?.isOOS || p?.isExecutive);
+            const isInvestigator = Boolean(p?.canReviewOOS || p?.isOOSLead || p?.isExecutive);
+
+            // Handle OOS real-time events
+            if (msg.type.startsWith('oos:')) {
+              if (!isOOSUser) return;
+              const action = msg.payload?.action;
+
+              // Investigator-only events
+              if (msg.type.startsWith('oos:evidence_') || msg.type.startsWith('oos:member_')) {
+                if (!isInvestigator) return;
+              }
+
+              // Refresh OOS data on relevant events
+              if (action === 'case_created' || action === 'case_updated' || action === 'assigned' ||
+                  action === 'report_submitted' || action === 'disciplinary_proposed' ||
+                  action === 'disciplinary_executed' || action === 'secondary_reviewed' ||
+                  action === 'lead_rejected') {
+                setRefreshSignal(s => s + 1);
+              }
+              if (action === 'evidence_uploaded' || action === 'evidence_accessed') {
+                setRefreshSignal(s => s + 1);
+              }
+              if (action === 'member_added' || action === 'member_removed' || action === 'member_updated') {
+                setRefreshSignal(s => s + 1);
+              }
+            }
+
+            // Handle notification events
+            if (msg.type === 'notification:created') {
+              loadNotifications();
+            }
+
+            // Handle audit events
+            if (msg.type === 'audit:created') {
+              setRefreshSignal(s => s + 1);
+            }
+          } catch {
+            // Ignore malformed WebSocket messages
+          }
+        };
+        ws.onclose = () => {
+          ws = null;
+          if (reconnectAttempts < maxReconnectAttempts) {
+            reconnectAttempts++;
+            const delay = Math.min(1000 * 2 ** reconnectAttempts, 30000);
+            reconnectTimer = setTimeout(connect, delay);
+          }
+        };
+        ws.onerror = () => {
+          ws?.close();
+        };
+      } catch {}
+    }
+
+    connect();
 
     return () => {
-      try { ws?.close(); } catch {}
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.close();
+      }
+      ws = null;
+      processedEvents.clear();
     };
   }, [auth?.user?.id]);
 
   function handleLoginSuccess(data: AuthState) {
+    setAuthError(null);
     setAuth(data);
     setMode('portal');
     setPortalTab('dashboard');
@@ -153,14 +259,15 @@ export default function App() {
     { key: 'exec_dashboard', label: 'Executive Dashboard', icon: Shield },
     { key: 'audit_logs', label: 'Audit Logs', icon: FileText },
     { key: 'reports', label: 'Reports & Exports', icon: BarChart3 },
-    { key: 'system_config', label: 'System Configuration', icon: Settings }
+    { key: 'system_config', label: 'System Configuration', icon: Settings },
+    { key: 'cms', label: 'Content Management', icon: Edit }
   ];
 
   // ==================== AUTHENTICATED PORTAL SHELL ====================
   if (mode === 'portal' && auth) {
     const isEmployeeTab = ['dashboard', 'profile', 'attendance', 'assignments', 'training', 'loa', 'roadwork', 'complaints'].includes(portalTab);
     const isMgmtTab = ['mgmt_dashboard', 'employees', 'applications', 'mgmt_attendance', 'mgmt_loa', 'mgmt_roadwork', 'fleet', 'scheduling', 'announcements_docs', 'analytics'].includes(portalTab);
-    const isExecTab = ['exec_dashboard', 'audit_logs', 'reports', 'system_config'].includes(portalTab);
+    const isExecTab = ['exec_dashboard', 'audit_logs', 'reports', 'system_config', 'cms'].includes(portalTab);
 
     return (
       <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
@@ -180,7 +287,7 @@ export default function App() {
             <button onClick={() => setSidebarOpen(false)} className="lg:hidden text-slate-400"><X size={18} /></button>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-3 space-y-5 text-xs">
+          <div className="flex-1 overflow-y-auto p-3 space-y-3 text-[11px]">
             <div>
               <p className="px-2.5 mb-1.5 text-[10px] font-bold uppercase tracking-widest text-slate-500">Employee Portal</p>
               <div className="space-y-0.5">
@@ -188,9 +295,9 @@ export default function App() {
                   <button
                     key={item.key}
                     onClick={() => { setPortalTab(item.key); setSidebarOpen(false); }}
-                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded font-medium transition ${portalTab === item.key ? 'bg-orange-600 text-white font-semibold' : 'text-slate-300 hover:bg-slate-800'}`}
+                    className={`w-full flex items-center gap-2 px-2 py-1.5 rounded font-medium transition ${portalTab === item.key ? 'bg-orange-600 text-white font-semibold' : 'text-slate-300 hover:bg-slate-800'}`}
                   >
-                    <item.icon size={15} /> {item.label}
+                    <item.icon size={14} /> {item.label}
                   </button>
                 ))}
               </div>
@@ -204,9 +311,9 @@ export default function App() {
                     <button
                       key={item.key}
                       onClick={() => { setPortalTab(item.key); setSidebarOpen(false); }}
-                      className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded font-medium transition ${portalTab === item.key ? 'bg-orange-600 text-white font-semibold' : 'text-slate-300 hover:bg-slate-800'}`}
+                      className={`w-full flex items-center gap-2 px-2 py-1.5 rounded font-medium transition ${portalTab === item.key ? 'bg-orange-600 text-white font-semibold' : 'text-slate-300 hover:bg-slate-800'}`}
                     >
-                      <item.icon size={15} /> {item.label}
+                      <item.icon size={14} /> {item.label}
                     </button>
                   ))}
                 </div>
@@ -215,47 +322,47 @@ export default function App() {
 
             {(memberDivisions.length > 0 || p?.isExecutive) && (
               <div>
-                <p className="px-2.5 mb-1.5 text-[10px] font-bold uppercase tracking-widest text-sky-400">Division Access</p>
+                <p className="px-2.5 mb-1.5 text-[9px] font-bold uppercase tracking-widest text-sky-400">Division Access</p>
                 {p?.isFTO && (
                   <button
                     onClick={() => { setPortalTab('fto'); setSidebarOpen(false); }}
-                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded font-medium transition ${portalTab === 'fto' ? 'bg-sky-700 text-white font-semibold' : 'text-slate-300 hover:bg-slate-800'}`}
+                    className={`w-full flex items-center gap-2 px-2 py-1.5 rounded font-medium transition ${portalTab === 'fto' ? 'bg-sky-700 text-white font-semibold' : 'text-slate-300 hover:bg-slate-800'}`}
                   >
-                    <GraduationCap size={15} /> FTO Training Bureau
+                    <GraduationCap size={14} /> FTO Training Bureau
                   </button>
                 )}
                 <button
                   onClick={() => { setPortalTab('divisions_hub'); setSidebarOpen(false); }}
-                  className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded font-medium transition ${portalTab === 'divisions_hub' ? 'bg-sky-700 text-white font-semibold' : 'text-slate-300 hover:bg-slate-800'}`}
+                  className={`w-full flex items-center gap-2 px-2 py-1.5 rounded font-medium transition ${portalTab === 'divisions_hub' ? 'bg-sky-700 text-white font-semibold' : 'text-slate-300 hover:bg-slate-800'}`}
                 >
-                  <Building2 size={15} /> Division Dashboard
+                  <Building2 size={14} /> Division Dashboard
                 </button>
               </div>
             )}
 
             {p?.isOOS && (
               <div>
-                <p className="px-2.5 mb-1.5 text-[10px] font-bold uppercase tracking-widest text-purple-400">Office of Standards</p>
+                <p className="px-2.5 mb-1.5 text-[9px] font-bold uppercase tracking-widest text-purple-400">Office of Standards</p>
                 <button
                   onClick={() => { setPortalTab('oos_portal'); setSidebarOpen(false); }}
-                  className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded font-medium transition ${portalTab === 'oos_portal' ? 'bg-purple-700 text-white font-semibold' : 'text-slate-300 hover:bg-slate-800'}`}
+                  className={`w-full flex items-center gap-2 px-2 py-1.5 rounded font-medium transition ${portalTab === 'oos_portal' ? 'bg-purple-700 text-white font-semibold' : 'text-slate-300 hover:bg-slate-800'}`}
                 >
-                  <FolderLock size={15} /> OOS Case & Discipline
+                  <FolderLock size={14} /> OOS Vault
                 </button>
               </div>
             )}
 
             {p?.isExecutive && (
               <div>
-                <p className="px-2.5 mb-1.5 text-[10px] font-bold uppercase tracking-widest text-rose-400">Executive Command</p>
+                <p className="px-2.5 mb-1.5 text-[9px] font-bold uppercase tracking-widest text-rose-400">Executive Command</p>
                 <div className="space-y-0.5">
                   {executiveNav.map(item => (
                     <button
                       key={item.key}
                       onClick={() => { setPortalTab(item.key); setSidebarOpen(false); }}
-                      className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded font-medium transition ${portalTab === item.key ? 'bg-rose-700 text-white font-semibold' : 'text-slate-300 hover:bg-slate-800'}`}
+                      className={`w-full flex items-center gap-2 px-2 py-1.5 rounded font-medium transition ${portalTab === item.key ? 'bg-rose-700 text-white font-semibold' : 'text-slate-300 hover:bg-slate-800'}`}
                     >
-                      <item.icon size={15} /> {item.label}
+                      <item.icon size={14} /> {item.label}
                     </button>
                   ))}
                 </div>
@@ -263,7 +370,7 @@ export default function App() {
             )}
           </div>
 
-          <div className="p-3 border-t border-slate-800 space-y-2 text-xs">
+          <div className="p-3 border-t border-slate-800 space-y-2 text-[11px]">
             <button onClick={() => { setMode('public'); setPublicPage('home'); }} className="w-full py-1.5 px-3 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold">
               View Public Website
             </button>
@@ -367,7 +474,7 @@ export default function App() {
               <ManagementPortal tab="divisions_hub" auth={auth} refreshSignal={refreshSignal} />
             )}
             {portalTab === 'oos_portal' && p?.isOOS && (
-              <OOSPortal auth={auth} refreshSignal={refreshSignal} />
+              <OOSVault auth={auth} refreshSignal={refreshSignal} />
             )}
             {isExecTab && p?.isExecutive && (
               <ExecutivePortal tab={portalTab as ExecutiveTab} auth={auth} refreshSignal={refreshSignal} />
@@ -441,6 +548,7 @@ export default function App() {
         onNavigate={setPublicPage}
         onLoginSuccess={handleLoginSuccess}
         refreshTrigger={refreshSignal}
+        authError={authError}
       />
 
       <footer className="bg-slate-50 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 py-8 px-6 mt-auto">
@@ -448,8 +556,7 @@ export default function App() {
           <div className="flex items-center gap-3">
             <img src="/logo.png" alt="LKDOT" className="w-12 h-12 rounded-full object-cover" />
             <div>
-              <p className="font-bold text-sm text-orange-700 dark:text-orange-400">Lakeview City Department of Transportation</p>
-              <p>Director: hypol17 • Trial Manager: Liam • Field Supervisory: Maxx</p>
+              <p>Lakeview City Department of Transportation</p>
             </div>
           </div>
           <div className="flex gap-4 font-semibold">

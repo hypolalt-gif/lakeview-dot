@@ -3,8 +3,8 @@ import {
   ArrowRight, CheckCircle2, Clock, Construction, FileText, Shield,
   Truck, Users, Search, KeyRound, LogIn
 } from 'lucide-react';
-import { api, type AuthState, DISCORD_INVITE_LINK, formatDateOnly, getDiscordLoginUrl } from '../lib/api';
-import { AlertBanner, Modal, StatCard, StatusBadge } from '../components/UI';
+import { api, type AuthState, DISCORD_INVITE_LINK, formatDateOnly, startDiscordLogin } from '../lib/api';
+import { AlertBanner, Modal, StatCard, StatusBadge, PageIntro, GuidancePanel } from '../components/UI';
 
 export type PublicPageKey = 'home' | 'about' | 'divisions' | 'announcements' | 'roadwork' | 'recruitment' | 'login';
 
@@ -13,13 +13,20 @@ interface PublicPortalProps {
   onNavigate: (p: PublicPageKey) => void;
   onLoginSuccess: (data: AuthState) => void;
   refreshTrigger: number;
+  authError: string | null;
 }
 
-export function PublicPortal({ page, onNavigate, onLoginSuccess, refreshTrigger }: PublicPortalProps) {
+export function PublicPortal({ page, onNavigate, onLoginSuccess, refreshTrigger, authError }: PublicPortalProps) {
   const [overview, setOverview] = useState<any>(null);
   const [announcements, setAnnouncements] = useState<any[]>([]);
   const [roadworks, setRoadworks] = useState<any[]>([]);
   const [categories, setCategories] = useState<any[]>([]);
+  const [cmsContent, setCmsContent] = useState<Record<string, any>>({});
+
+  function getCms(key: string, fallback: string) {
+    const item = cmsContent[key];
+    return item && item.is_published ? item.content_value : fallback;
+  }
 
   // Public Complaint Modal + Tracker
   const [complaintOpen, setComplaintOpen] = useState(false);
@@ -45,9 +52,19 @@ export function PublicPortal({ page, onNavigate, onLoginSuccess, refreshTrigger 
   const [loginUsername, setLoginUsername] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [botCode, setBotCode] = useState('');
-  const [setupForm, setSetupForm] = useState({ username: 'hypol17', displayName: 'hypol17', password: '', discordId: '' });
+  const [setupForm, setSetupForm] = useState({ username: 'hypol17', displayName: 'hypol17', password: '', discordId: '', setupKey: '' });
   const [loginError, setLoginError] = useState('');
   const [loginBusy, setLoginBusy] = useState(false);
+
+  useEffect(() => {
+    if (!authError) return;
+    const messages: Record<string, string> = {
+      bot_code: 'That Discord login code is invalid or expired. Request a fresh code with /login.',
+      oauth_state: 'Discord sign-in could not be verified. Please try again.',
+      discord_oauth: 'Discord sign-in failed. Check the OAuth configuration or try another sign-in method.'
+    };
+    setLoginError(messages[authError] || 'Sign-in failed. Please try again.');
+  }, [authError]);
 
   useEffect(() => {
     api.get('/api/public/overview').then(r => setOverview(r.data)).catch(() => {});
@@ -58,6 +75,30 @@ export function PublicPortal({ page, onNavigate, onLoginSuccess, refreshTrigger 
       if (r.data.length && !selectedCat) setSelectedCat(r.data[0]);
     }).catch(() => {});
     api.get('/api/auth/setup-status').then(r => setSetupStatus(r.data)).catch(() => {});
+    api.get('/api/public/cms/content/home.hero.title').then(r => {
+      if (r.data) setCmsContent(prev => ({ ...prev, 'home.hero.title': r.data }));
+    }).catch(() => {});
+    api.get('/api/public/cms/content/home.hero.badge').then(r => {
+      if (r.data) setCmsContent(prev => ({ ...prev, 'home.hero.badge': r.data }));
+    }).catch(() => {});
+    api.get('/api/public/cms/content/home.hero.subtitle').then(r => {
+      if (r.data) setCmsContent(prev => ({ ...prev, 'home.hero.subtitle': r.data }));
+    }).catch(() => {});
+    api.get('/api/public/cms/content/about.director_message').then(r => {
+      if (r.data) setCmsContent(prev => ({ ...prev, 'about.director_message': r.data }));
+    }).catch(() => {});
+    api.get('/api/public/cms/content/about.director_name').then(r => {
+      if (r.data) setCmsContent(prev => ({ ...prev, 'about.director_name': r.data }));
+    }).catch(() => {});
+    api.get('/api/public/cms/content/leadership.director').then(r => {
+      if (r.data) setCmsContent(prev => ({ ...prev, 'leadership.director': r.data }));
+    }).catch(() => {});
+    api.get('/api/public/cms/content/leadership.trial_manager').then(r => {
+      if (r.data) setCmsContent(prev => ({ ...prev, 'leadership.trial_manager': r.data }));
+    }).catch(() => {});
+    api.get('/api/public/cms/content/leadership.field_supervisor').then(r => {
+      if (r.data) setCmsContent(prev => ({ ...prev, 'leadership.field_supervisor': r.data }));
+    }).catch(() => {});
   }, [refreshTrigger]);
 
   const roleCountsMap: Record<string, number> = {};
@@ -234,17 +275,46 @@ export function PublicPortal({ page, onNavigate, onLoginSuccess, refreshTrigger 
       {/* ==================== HOME PAGE ==================== */}
       {page === 'home' && (
         <>
+          <PageIntro
+            title="Lakeview Department of Transportation"
+            subtitle="Official Operations Portal"
+            who="Public visitors, job applicants, and department personnel"
+            what="Department overview, live metrics, active roadwork, recent announcements, and quick links to apply, report issues, or track complaints."
+            next="Use the top navigation to explore divisions, announcements, roadwork, or recruitment. Employees can log in to access the Operations Portal."
+          />
+          <GuidancePanel
+            title="Home Page Guide"
+            sections={[
+              {
+                heading: 'Quick Actions',
+                items: [
+                  { label: 'Apply to Join DOT', description: 'Opens the recruitment application form for new employee applicants.' },
+                  { label: 'Active Roadwork', description: 'Shows current road closures, construction zones, and lane advisories.' },
+                  { label: 'File / Track Complaint', description: 'Submit a new complaint to OOS or check the status of an existing one using your tracking code.' },
+                ]
+              },
+              {
+                heading: 'Live Metrics',
+                items: [
+                  { label: 'Active Personnel', description: 'Current count of active-duty employees.' },
+                  { label: 'On Duty Now', description: 'Employees currently clocked in and on duty.' },
+                  { label: 'Active Roadwork', description: 'Number of approved roadwork advisories currently active.' },
+                ]
+              }
+            ]}
+            open={false}
+          />
           <section className="bg-slate-100 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
             <div className="max-w-7xl mx-auto px-6 py-12 lg:py-16 grid lg:grid-cols-12 gap-10 items-center">
               <div className="lg:col-span-7 space-y-5">
                 <span className="inline-flex items-center gap-2 bg-orange-100 dark:bg-orange-950 text-orange-800 dark:text-orange-300 font-bold px-3 py-1 rounded text-xs uppercase tracking-wider">
-                  Lakeview City Roleplay • Official Operations Portal
+                  {getCms('home.hero.badge', 'Lakeview City Roleplay • Official Operations Portal')}
                 </span>
                 <h1 className="text-4xl lg:text-5xl font-black text-slate-900 dark:text-white tracking-tight leading-tight">
-                  Lakeview Department of Transportation
+                  {getCms('home.hero.title', 'Lakeview Department of Transportation')}
                 </h1>
                 <p className="text-base text-slate-600 dark:text-slate-300 max-w-2xl leading-relaxed">
-                  Centralized operations portal for roadway maintenance, traffic incident response, Field Training Bureau operations, fleet coordination, and public safety across Lakeview City.
+                  {getCms('home.hero.subtitle', 'Centralized operations portal for roadway maintenance, traffic incident response, Field Training Bureau operations, fleet coordination, and public safety across Lakeview City.')}
                 </p>
                 <div className="flex flex-wrap gap-3 pt-2">
                   <button onClick={() => onNavigate('recruitment')} className="bg-orange-600 hover:bg-orange-700 text-white font-bold px-6 py-2.5 rounded text-sm flex items-center gap-2">
@@ -283,9 +353,9 @@ export function PublicPortal({ page, onNavigate, onLoginSuccess, refreshTrigger 
               <div className="bg-slate-900 text-white p-6 rounded-lg border-l-4 border-orange-500">
                 <h2 className="text-xs font-bold uppercase tracking-widest text-orange-400 mb-4">Executive & Department Leadership</h2>
                 <div className="space-y-3 text-sm">
-                  <div className="flex justify-between border-b border-slate-800 pb-2"><span className="font-bold">Director</span><span className="text-slate-300">hypol17</span></div>
-                  <div className="flex justify-between border-b border-slate-800 pb-2"><span className="font-bold">Trial Manager</span><span className="text-slate-300">Liam</span></div>
-                  <div className="flex justify-between"><span className="font-bold">Field Supervisory</span><span className="text-slate-300">Maxx</span></div>
+                  <div className="flex justify-between border-b border-slate-800 pb-2"><span className="font-bold">Director</span><span className="text-slate-300">{getCms('leadership.director', 'hypol17')}</span></div>
+                  <div className="flex justify-between border-b border-slate-800 pb-2"><span className="font-bold">Trial Manager</span><span className="text-slate-300">{getCms('leadership.trial_manager', 'Liam')}</span></div>
+                  <div className="flex justify-between"><span className="font-bold">Field Supervisory</span><span className="text-slate-300">{getCms('leadership.field_supervisor', 'Maxx')}</span></div>
                 </div>
               </div>
 
@@ -361,11 +431,38 @@ export function PublicPortal({ page, onNavigate, onLoginSuccess, refreshTrigger 
       {/* ==================== ABOUT PAGE ==================== */}
       {page === 'about' && (
         <div className="max-w-4xl mx-auto px-6 py-12 space-y-6 w-full">
-          <h1 className="text-3xl font-black uppercase tracking-tight">About Lakeview DOT</h1>
+          <PageIntro
+            title="About Lakeview DOT"
+            subtitle="Department Mission & Leadership"
+            who="Public visitors, job applicants, and community members"
+            what="Department mission, core responsibilities, director's message, and leadership information."
+            next="Review the core responsibilities below, then explore divisions or apply to join through Recruitment."
+          />
+          <GuidancePanel
+            title="About Page Guide"
+            sections={[
+              {
+                heading: 'What You Will Find',
+                items: [
+                  { label: "Director's Message", description: 'Official welcome and mission statement from the Department Director.' },
+                  { label: 'Core Responsibilities', description: 'Roadway construction safety, roadside assistance, and Field Training Bureau oversight.' },
+                  { label: 'Leadership', description: 'Department command staff and their roles.' },
+                ]
+              },
+              {
+                heading: 'Next Steps',
+                items: [
+                  { label: 'Explore Divisions', description: 'View operational divisions and their leadership.' },
+                  { label: 'Apply to Join', description: 'Submit a recruitment application through the Recruitment page.' },
+                ]
+              }
+            ]}
+            open={false}
+          />
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 border-l-4 border-l-orange-500 rounded-lg p-6">
-            <p className="text-xs font-bold uppercase text-orange-600 mb-2">Message from Director hypol17</p>
+            <p className="text-xs font-bold uppercase text-orange-600 mb-2">Message from Director {getCms('about.director_name', 'hypol17')}</p>
             <p className="text-sm italic text-slate-700 dark:text-slate-300 leading-relaxed">
-              "Welcome to the Lakeview City Department of Transportation. Our mission is to maintain safe, reliable infrastructure, respond professionally to incidents, and support our operators with clear standards and modern operational tooling."
+              {getCms('about.director_message', '"Welcome to the Lakeview City Department of Transportation. Our mission is to maintain safe, reliable infrastructure, respond professionally to incidents, and support our operators with clear standards and modern operational tooling."')}
             </p>
           </div>
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6 space-y-3 text-sm text-slate-600 dark:text-slate-300">
@@ -380,6 +477,28 @@ export function PublicPortal({ page, onNavigate, onLoginSuccess, refreshTrigger 
       {/* ==================== DIVISIONS PAGE ==================== */}
       {page === 'divisions' && (
         <div className="max-w-7xl mx-auto px-6 py-12 w-full space-y-8">
+          <PageIntro
+            title="Department Divisions"
+            subtitle="Operational Divisions"
+            who="Public visitors and employees"
+            what="Overview of operational divisions within Lakeview DOT, including leadership and descriptions."
+            next="Browse the division cards below to learn about each division's role and leadership."
+          />
+          <GuidancePanel
+            title="Divisions Page Guide"
+            sections={[
+              {
+                heading: 'What Each Card Shows',
+                items: [
+                  { label: 'Division Code', description: 'Short identifier used internally (e.g., HOD, FTO, OOS).' },
+                  { label: 'Division Name', description: 'Full name of the operational division.' },
+                  { label: 'Description', description: 'What the division does and its area of responsibility.' },
+                  { label: 'Leadership', description: 'Current leadership contact for the division.' },
+                ]
+              }
+            ]}
+            open={false}
+          />
           <div>
             <h1 className="text-3xl font-black uppercase tracking-tight">Department Divisions</h1>
             <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">Operational divisions within Lakeview DOT. Division procedures and settings are managed by leadership in the portal.</p>
@@ -409,7 +528,33 @@ export function PublicPortal({ page, onNavigate, onLoginSuccess, refreshTrigger 
       {/* ==================== ANNOUNCEMENTS PAGE ==================== */}
       {page === 'announcements' && (
         <div className="max-w-5xl mx-auto px-6 py-12 w-full space-y-6">
-          <h1 className="text-3xl font-black uppercase tracking-tight">Public Announcements</h1>
+          <PageIntro
+            title="Public Announcements"
+            subtitle="Department Notices"
+            who="Public visitors and employees"
+            what="Recent department-wide announcements published by management."
+            next="Browse announcements below. Management posts new announcements through the Operations Portal."
+          />
+          <GuidancePanel
+            title="Announcements Page Guide"
+            sections={[
+              {
+                heading: 'What You Will See',
+                items: [
+                  { label: 'Announcement Cards', description: 'Each card shows the title, content, posting date, and division (if division-specific).' },
+                  { label: 'Department-Wide vs Division-Specific', description: 'Some announcements apply to all departments; others are scoped to a specific division.' },
+                ]
+              },
+              {
+                heading: 'How to Use',
+                items: [
+                  { label: 'Read Announcements', description: 'Scroll through the list to see all published announcements.' },
+                  { label: 'No Announcements?', description: 'If none are shown, management has not published any public announcements yet.' },
+                ]
+              }
+            ]}
+            open={false}
+          />
           {announcements.length === 0 ? (
             <div className="bg-white dark:bg-slate-900 p-8 rounded-lg border border-slate-200 dark:border-slate-800 text-sm text-slate-500">No announcements posted yet.</div>
           ) : announcements.map(a => (
@@ -428,6 +573,29 @@ export function PublicPortal({ page, onNavigate, onLoginSuccess, refreshTrigger 
       {/* ==================== PUBLIC ROADWORK PAGE ==================== */}
       {page === 'roadwork' && (
         <div className="max-w-6xl mx-auto px-6 py-12 w-full space-y-6">
+          <PageIntro
+            title="Active & Scheduled Roadwork"
+            subtitle="Road Closures & Advisories"
+            who="Public visitors and commuters"
+            what="Approved citywide construction zones, lane closures, and roadwork advisories."
+            next="Review active roadwork below. Each item shows location, type, status, and scheduled dates."
+          />
+          <GuidancePanel
+            title="Roadwork Page Guide"
+            sections={[
+              {
+                heading: 'What Each Item Shows',
+                items: [
+                  { label: 'Request ID', description: 'Unique tracking identifier for the roadwork request.' },
+                  { label: 'Status', description: 'Current approval and work status (Open, Approved, Scheduled, In Progress, Completed).' },
+                  { label: 'Work Type', description: 'Type of work being performed (construction, maintenance, traffic control, etc.).' },
+                  { label: 'Location', description: 'Street or area where the work is taking place.' },
+                  { label: 'Dates', description: 'Proposed start and end dates for the work zone.' },
+                ]
+              }
+            ]}
+            open={false}
+          />
           <div>
             <h1 className="text-3xl font-black uppercase tracking-tight">Active & Scheduled Roadwork</h1>
             <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">Approved citywide construction zones and lane advisories.</p>
@@ -466,6 +634,36 @@ export function PublicPortal({ page, onNavigate, onLoginSuccess, refreshTrigger 
       {page === 'recruitment' && (
         <div className="max-w-6xl mx-auto px-6 py-12 w-full grid lg:grid-cols-12 gap-8">
           <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6 space-y-5">
+            <PageIntro
+              title="Department Recruitment Application"
+              subtitle="Join Lakeview DOT"
+              who="Public applicants seeking employment with Lakeview DOT"
+              what="Application form for joining the department. Accepted applicants receive an employee profile and Probationary role."
+              next="Select a category, fill in your Discord username and ID, answer the questions, and submit. Save your tracking ID to check status later."
+            />
+            <GuidancePanel
+              title="Recruitment Guide"
+              sections={[
+                {
+                  heading: 'How to Apply',
+                  items: [
+                    { label: 'Step 1', description: 'Select an application category from the dropdown.' },
+                    { label: 'Step 2', description: 'Enter your Discord username and Discord user ID (required).' },
+                    { label: 'Step 3', description: 'Answer all category-specific questions.' },
+                    { label: 'Step 4', description: 'Submit the form and save your tracking ID.' },
+                  ]
+                },
+                {
+                  heading: 'After Submission',
+                  items: [
+                    { label: 'Review', description: 'Management reviews applications and posts alerts to the applications channel.' },
+                    { label: 'Acceptance', description: 'Accepted applicants get an employee profile and Probationary rank.' },
+                    { label: 'Tracking', description: 'Use your tracking ID to check application status.' },
+                  ]
+                }
+              ]}
+              open={false}
+            />
             <div>
               <h1 className="text-2xl font-black uppercase tracking-tight">Department Recruitment Application</h1>
               <p className="text-xs text-slate-500 mt-1">Accepted applicants automatically receive an employee profile and Probationary role.</p>
@@ -585,13 +783,14 @@ export function PublicPortal({ page, onNavigate, onLoginSuccess, refreshTrigger 
                 <Shield size={18} /> First-Time Director Setup (One-Time Initialization)
               </div>
               <p className="text-xs text-amber-900 dark:text-amber-200">
-                No Director password account has been created yet. Create the primary Director account (e.g. <strong>hypol17</strong>) below to immediately administer the portal and configure settings.
+                No Director password account has been created yet. Use the one-time setup key provided by the system administrator to create the primary Director account.
               </p>
               <form onSubmit={handleInitialDirectorSetup} className="grid sm:grid-cols-2 gap-3">
                 <input required value={setupForm.username} onChange={e => setSetupForm({ ...setupForm, username: e.target.value })} placeholder="Username (hypol17)" className="px-3 py-2 text-sm rounded border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-950" />
                 <input required value={setupForm.displayName} onChange={e => setSetupForm({ ...setupForm, displayName: e.target.value })} placeholder="Display Name" className="px-3 py-2 text-sm rounded border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-950" />
                 <input value={setupForm.discordId} onChange={e => setSetupForm({ ...setupForm, discordId: e.target.value })} placeholder="Discord User ID (optional)" className="px-3 py-2 text-sm rounded border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-950" />
                 <input required type="password" minLength={8} value={setupForm.password} onChange={e => setSetupForm({ ...setupForm, password: e.target.value })} placeholder="New Password (8+ chars)" className="px-3 py-2 text-sm rounded border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-950" />
+                <input required type="password" autoComplete="one-time-code" value={setupForm.setupKey} onChange={e => setSetupForm({ ...setupForm, setupKey: e.target.value })} placeholder="One-Time Director Setup Key" className="sm:col-span-2 px-3 py-2 text-sm rounded border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-950" />
                 <button type="submit" disabled={loginBusy} className="sm:col-span-2 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm rounded">
                   Initialize Director Account & Sign In
                 </button>
@@ -634,14 +833,15 @@ export function PublicPortal({ page, onNavigate, onLoginSuccess, refreshTrigger 
               </form>
 
               <div className="border-t border-slate-200 dark:border-slate-800 pt-4">
-                <a
-                  href={getDiscordLoginUrl()}
+                <button
+                  type="button"
+                  onClick={startDiscordLogin}
                   className="w-full py-2.5 px-4 bg-[#5865F2] hover:bg-[#4752C4] text-white font-bold text-sm rounded flex items-center justify-center gap-2"
                 >
                   Continue with Discord OAuth2
-                </a>
+                </button>
                 {setupStatus && !setupStatus.discordOAuthConfigured && (
-                  <p className="text-[11px] text-slate-500 mt-2">Note: <code>DISCORD_CLIENT_SECRET</code> is not yet set in backend <code>.env</code>; use the <code>/login</code> code or credentials above until added.</p>
+                  <p className="text-[11px] text-slate-500 mt-2">Discord OAuth is not fully configured on the backend; use the <code>/login</code> code or portal credentials until configured.</p>
                 )}
               </div>
             </div>

@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Activity, Database, Download, RefreshCw, Search, Settings, ShieldAlert } from 'lucide-react';
+import { Activity, Database, Download, Edit, Plus, RefreshCw, Search, Settings, ShieldAlert } from 'lucide-react';
 import { api, API_URL, type AuthState, formatDateTime } from '../lib/api';
-import { AlertBanner, LoadingBlock, SimpleBarChart, StatCard, StatusBadge } from '../components/UI';
+import { AlertBanner, LoadingBlock, SimpleBarChart, StatCard, StatusBadge, PageIntro, GuidancePanel } from '../components/UI';
 
-export type ExecutiveTab = 'exec_dashboard' | 'audit_logs' | 'reports' | 'system_config';
+export type ExecutiveTab = 'exec_dashboard' | 'audit_logs' | 'reports' | 'system_config' | 'cms';
 type RankPermissionRow = {
   name: string;
   is_management: number;
@@ -22,6 +22,16 @@ export function ExecutivePortal({ tab, auth, refreshSignal }: { tab: ExecutiveTa
 
   // Editable eligibility state
   const [elig, setElig] = useState<any>(null);
+
+  // CMS state
+  const [cmsContent, setCmsContent] = useState<any[]>([]);
+  const [cmsEditingKey, setCmsEditingKey] = useState<string | null>(null);
+  const [cmsEditValue, setCmsEditValue] = useState('');
+  const [cmsEditType, setCmsEditType] = useState('text');
+  const [cmsEditSection, setCmsEditSection] = useState('general');
+  const [cmsEditPublished, setCmsEditPublished] = useState(true);
+  const [cmsVersions, setCmsVersions] = useState<any[]>([]);
+  const [cmsViewingKey, setCmsViewingKey] = useState<string | null>(null);
 
   async function loadData() {
     setLoading(true);
@@ -42,6 +52,9 @@ export function ExecutivePortal({ tab, auth, refreshSignal }: { tab: ExecutiveTa
         setConfig(cfg);
         const eligSetting = cfg.settings.find((s: any) => s.key === 'clock_in_eligibility')?.parsedValue;
         if (eligSetting) setElig(eligSetting);
+      }
+      if (tab === 'cms') {
+        setCmsContent(await api.get('/api/executive/cms/content').then(r => r.data));
       }
     } catch (err: any) {
       setMsg({ type: 'error', text: err.response?.data?.error || 'Executive access required.' });
@@ -88,6 +101,50 @@ export function ExecutivePortal({ tab, auth, refreshSignal }: { tab: ExecutiveTa
     loadData();
   }
 
+  async function loadCmsContent(key: string) {
+    const data = await api.get(`/api/executive/cms/content/${key}`).then(r => r.data);
+    setCmsVersions(data.versions || []);
+    setCmsViewingKey(key);
+  }
+
+  async function saveCmsContent() {
+    if (cmsEditingKey === null) return;
+    try {
+      await api.put(`/api/executive/cms/content/${cmsEditingKey}`, {
+        content_value: cmsEditValue,
+        content_type: cmsEditType,
+        section: cmsEditSection,
+        is_published: cmsEditPublished
+      });
+      setMsg({ type: 'success', text: 'Content saved successfully.' });
+      setCmsEditingKey(null);
+      loadData();
+    } catch (err: any) {
+      setMsg({ type: 'error', text: err.response?.data?.error || 'Failed to save content.' });
+    }
+  }
+
+  async function publishCmsContent(key: string, publish: boolean) {
+    try {
+      await api.post(`/api/executive/cms/content/${key}/publish`, { is_published: publish });
+      setMsg({ type: 'success', text: `Content ${publish ? 'published' : 'unpublished'}.` });
+      loadData();
+    } catch (err: any) {
+      setMsg({ type: 'error', text: err.response?.data?.error || 'Failed to update publish status.' });
+    }
+  }
+
+  async function restoreCmsContent(key: string, version: number) {
+    try {
+      await api.post(`/api/executive/cms/content/${key}/restore`, { version });
+      setMsg({ type: 'success', text: `Restored content to version ${version}.` });
+      loadCmsContent(key);
+      loadData();
+    } catch (err: any) {
+      setMsg({ type: 'error', text: err.response?.data?.error || 'Failed to restore content.' });
+    }
+  }
+
   async function saveEligibility() {
     await api.put('/api/executive/config/setting', {
       key: 'clock_in_eligibility',
@@ -114,20 +171,34 @@ export function ExecutivePortal({ tab, auth, refreshSignal }: { tab: ExecutiveTa
 
   async function downloadBackup() {
     const token = localStorage.getItem('token');
-    const res = await fetch(`${API_URL}/api/executive/backup`, {
-      headers: { Authorization: `Bearer ${token}` }
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: 'Backup failed' }));
-      return setMsg({ type: 'error', text: err.error });
+    if (!token) {
+      setMsg({ type: 'error', text: 'Your login session has expired. Sign in again before downloading a backup.' });
+      return;
     }
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `lakeview-dot-backup-${new Date().toISOString().slice(0, 10)}.sqlite`;
-    a.click();
-    URL.revokeObjectURL(url);
+
+    try {
+      const res = await fetch(`${API_URL}/api/executive/backup`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: 'Backup failed' }));
+        setMsg({ type: 'error', text: err.error || 'Backup download failed.' });
+        return;
+      }
+
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `lakeview-dot-backup-${new Date().toISOString().slice(0, 10)}.sqlite`;
+      a.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      setMsg({
+        type: 'error',
+        text: 'Could not reach the backup service. Check the API connection and production CORS configuration, then retry.'
+      });
+    }
   }
 
   return (
@@ -138,6 +209,46 @@ export function ExecutivePortal({ tab, auth, refreshSignal }: { tab: ExecutiveTa
       {tab === 'exec_dashboard' && (
         loading ? <LoadingBlock /> : (
           <div className="space-y-6">
+            <PageIntro
+              title="Executive Dashboard"
+              subtitle="Executive Command Center"
+              who="Executive Board members"
+              what="Executive-level overview of department analytics, OOS cases, pending approvals, system health, and Discord sync queue status."
+              next="Review system health and sync queue, then navigate to Audit Logs, Reports, System Configuration, or CMS using the sidebar."
+            />
+            <GuidancePanel
+              title="Executive Dashboard Guide"
+              sections={[
+                {
+                  heading: 'Key Metrics',
+                  items: [
+                    { label: 'Employees', description: 'Total employee count across all divisions.' },
+                    { label: 'On Duty Now', description: 'Employees currently clocked in.' },
+                    { label: 'OOS Open Cases', description: 'Open OOS investigations (restricted without OOS access).' },
+                    { label: 'Pending Approvals', description: 'Items awaiting executive approval.' },
+                    { label: 'DB Size', description: 'Current database size.' },
+                  ]
+                },
+                {
+                  heading: 'Sync Queue',
+                  items: [
+                    { label: 'Completed Syncs', description: 'Discord synchronization tasks completed successfully.' },
+                    { label: 'Pending Retries', description: 'Sync tasks queued for retry after temporary failure.' },
+                    { label: 'Failed Syncs', description: 'Sync tasks that exhausted all retry attempts.' },
+                  ]
+                },
+                {
+                  heading: 'What You Can Do',
+                  items: [
+                    { label: 'Audit Logs', description: 'Review all system audit events and actions.' },
+                    { label: 'Reports & Exports', description: 'Generate and export department reports.' },
+                    { label: 'System Configuration', description: 'Configure system settings and Discord integration.' },
+                    { label: 'Content Management', description: 'Manage website content and CMS entries.' },
+                  ]
+                }
+              ]}
+              open={false}
+            />
             <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
               <StatCard label="Employees" value={analytics?.department?.totalEmployees ?? 0} />
               <StatCard label="On Duty Now" value={analytics?.department?.onDutyEmployees ?? 0} accent="emerald" />
@@ -338,6 +449,117 @@ export function ExecutivePortal({ tab, auth, refreshSignal }: { tab: ExecutiveTa
             </div>
           </div>
         )
+      )}
+
+      {/* ==================== CMS CONTENT MANAGEMENT ==================== */}
+      {tab === 'cms' && (
+        <div className="space-y-6">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xl font-bold flex items-center gap-2"><Edit size={20} /> Content Management Center</h2>
+            <button onClick={() => { setCmsEditingKey(null); setCmsEditValue(''); setCmsEditType('text'); setCmsEditSection('general'); setCmsEditPublished(true); }} className="px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold rounded flex items-center gap-2">
+              <Plus size={14} /> New Content
+            </button>
+          </div>
+
+          <div className="grid lg:grid-cols-3 gap-6">
+            {/* Content List */}
+            <div className="lg:col-span-2 space-y-4">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 uppercase">
+                      <tr>
+                        <th className="p-3">Key</th>
+                        <th className="p-3">Section</th>
+                        <th className="p-3">Type</th>
+                        <th className="p-3">Version</th>
+                        <th className="p-3">Published</th>
+                        <th className="p-3 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {cmsContent.map((item: any) => (
+                        <tr key={item.content_key} className="hover:bg-slate-50 dark:hover:bg-slate-950">
+                          <td className="p-3 font-mono font-bold">{item.content_key}</td>
+                          <td className="p-3">{item.section}</td>
+                          <td className="p-3">{item.content_type}</td>
+                          <td className="p-3 font-mono">v{item.version}</td>
+                          <td className="p-3">
+                            <button onClick={() => publishCmsContent(item.content_key, !item.is_published)} className={`px-2 py-1 text-xs rounded border ${item.is_published ? 'bg-emerald-100 text-emerald-700 border-emerald-200' : 'bg-slate-100 text-slate-600 border-slate-200'}`}>
+                              {item.is_published ? 'Published' : 'Draft'}
+                            </button>
+                          </td>
+                          <td className="p-3 text-right space-y-1">
+                            <button onClick={() => { setCmsEditingKey(item.content_key); setCmsEditValue(item.content_value); setCmsEditType(item.content_type); setCmsEditSection(item.section); setCmsEditPublished(item.is_published); }} className="px-3 py-1 bg-slate-900 text-white text-xs font-bold rounded">Edit</button>
+                            <button onClick={() => loadCmsContent(item.content_key)} className="px-3 py-1 bg-indigo-600 text-white text-xs font-bold rounded">Versions</button>
+                          </td>
+                        </tr>
+                      ))}
+                      {cmsContent.length === 0 && (
+                        <tr><td colSpan={6} className="p-4 text-slate-400 text-center">No website content found.</td></tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            {/* Editor Panel */}
+            <div className="lg:col-span-1 space-y-4">
+              {cmsEditingKey ? (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-4">
+                  <h3 className="font-bold text-sm">Edit: <span className="font-mono text-xs">{cmsEditingKey}</span></h3>
+                  <div className="space-y-3">
+                    <label className="block text-xs font-bold text-slate-500">Content Value</label>
+                    <textarea value={cmsEditValue} onChange={e => setCmsEditValue(e.target.value)} rows={6} className="w-full p-2 text-xs font-mono rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                    <label className="block text-xs font-bold text-slate-500">Content Type</label>
+                    <select value={cmsEditType} onChange={e => setCmsEditType(e.target.value)} className="w-full p-2 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+                      <option value="text">Text</option>
+                      <option value="html">HTML</option>
+                      <option value="markdown">Markdown</option>
+                    </select>
+                    <label className="block text-xs font-bold text-slate-500">Section</label>
+                    <input value={cmsEditSection} onChange={e => setCmsEditSection(e.target.value)} className="w-full p-2 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                    <label className="flex items-center gap-2 text-xs font-bold text-slate-500"><input type="checkbox" checked={cmsEditPublished} onChange={e => setCmsEditPublished(e.target.checked)} /> Published</label>
+                  </div>
+                  <div className="flex gap-2 pt-4 border-t border-slate-200 dark:border-slate-800">
+                    <button onClick={saveCmsContent} className="flex-1 py-2 bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold rounded">Save</button>
+                    <button onClick={() => { setCmsEditingKey(null); setCmsEditValue(''); }} className="flex-1 py-2 bg-slate-500 hover:bg-slate-600 text-white text-xs font-bold rounded">Cancel</button>
+                  </div>
+                </div>
+              ) : (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-4">
+                  <h3 className="font-bold text-sm">Select content to edit</h3>
+                  <p className="text-xs text-slate-500">Click "Edit" on any content item above to modify it. Use "Versions" to view and restore previous versions.</p>
+                </div>
+              )}
+
+              {/* Version History Panel */}
+              {cmsViewingKey && (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-4">
+                  <h3 className="font-bold text-sm">Version History: <span className="font-mono text-xs">{cmsViewingKey}</span></h3>
+                  {cmsVersions.length === 0 ? (
+                    <p className="text-xs text-slate-400 text-center">No previous versions.</p>
+                  ) : (
+                    <div className="space-y-2 max-h-64 overflow-y-auto">
+                      {cmsVersions.map((v: any) => (
+                        <div key={`${v.content_key}-v${v.version}`} className="p-3 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+                          <div className="flex justify-between items-center mb-1">
+                            <span className="font-mono font-bold text-xs">v{v.version}</span>
+                            <span className="text-xs text-slate-400">{v.updated_by_name || 'System'} • {formatDateTime(v.created_at)}</span>
+                          </div>
+                          <div className="text-xs text-slate-600 dark:text-slate-300 whitespace-pre-wrap break-words max-h-32 overflow-y-auto">{v.content_value}</div>
+                          <button onClick={() => restoreCmsContent(cmsViewingKey!, v.version)} className="mt-2 px-2 py-1 bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-bold rounded">Restore This Version</button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <button onClick={() => setCmsViewingKey(null)} className="w-full py-1.5 bg-slate-500 hover:bg-slate-600 text-white text-xs font-bold rounded">Close</button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -56,10 +56,16 @@ function canReceiveNotification(client, payload) {
       GENERAL: permissions.isEmployee,
       MANAGEMENT: permissions.isManagement,
       EXECUTIVE: permissions.isExecutive,
-      OOS: permissions.isOOS,
+      OOS: permissions.isOOS || permissions.isExecutive,
       FTO: permissions.isFTO
     };
     if (!rolePermissions[String(targetRole).toUpperCase()]) return false;
+  }
+
+  const confidentialCategories = ['oos', 'disciplinary', 'evidence', 'case', 'report', 'investigation'];
+  const isTrainee = client.employee?.oos_role === 'Trainee Agent';
+  if (isTrainee && confidentialCategories.includes(String(payload.type || '').toLowerCase())) {
+    return false;
   }
 
   const hasRecipient = Boolean(payload.userId || payload.employeeId || payload.recipientDiscordId);
@@ -79,6 +85,23 @@ function isOOSAuditEvent(payload) {
     actionType === 'COMPLAINT_SUBMITTED';
 }
 
+function isInvestigatorOnlyEvent(eventType) {
+  const investigatorOnlyPrefixes = [
+    'oos:evidence_uploaded',
+    'oos:evidence_accessed',
+    'oos:member_added',
+    'oos:member_removed',
+    'oos:member_updated',
+    'oos:updated'
+  ];
+  return investigatorOnlyPrefixes.some(prefix => eventType.startsWith(prefix));
+}
+
+function canReceiveInvestigatorEvent(client) {
+  const permissions = client.permissions || {};
+  return Boolean(permissions?.canReviewOOS || permissions?.isOOSLead || permissions?.isExecutive);
+}
+
 function broadcast(eventType, payload = {}, options = {}) {
   if (!wss) return;
   const msg = JSON.stringify({
@@ -89,11 +112,13 @@ function broadcast(eventType, payload = {}, options = {}) {
   wss.clients.forEach((client) => {
     if (client.readyState !== 1 || !client.user) return;
     if (options.targetDiscordId && client.user.discord_id !== options.targetDiscordId) return;
-    if (eventType.startsWith('oos:') && !client.permissions?.isOOS) return;
+    if (eventType.startsWith('oos:') && !client.permissions?.isOOS && !client.permissions?.isExecutive) return;
+    // Trainees must not receive confidential personnel intelligence events
+    if (eventType.startsWith('oos:personnel') && client.employee?.oos_role === 'Trainee Agent') return;
+    if (isInvestigatorOnlyEvent(eventType) && !canReceiveInvestigatorEvent(client)) return;
     if (eventType.startsWith('fto:') && !client.permissions?.isFTO) return;
     if (eventType === 'audit:created') {
       if (!client.permissions?.isExecutive) return;
-      if (isOOSAuditEvent(payload) && !client.permissions?.isOOS) return;
     }
     if (eventType === 'notification:created' && !canReceiveNotification(client, payload)) return;
     client.send(msg);

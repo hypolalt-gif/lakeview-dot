@@ -4,7 +4,7 @@ import {
   GraduationCap, Plus, Search, Truck, Users, Wrench, X
 } from 'lucide-react';
 import { api, type AuthState, formatDateOnly, formatDateTime } from '../lib/api';
-import { AlertBanner, LoadingBlock, Modal, SimpleBarChart, StatCard, StatusBadge } from '../components/UI';
+import { AlertBanner, LoadingBlock, Modal, SimpleBarChart, StatCard, StatusBadge, PageIntro, GuidancePanel } from '../components/UI';
 
 export type ManagementTab =
   | 'mgmt_dashboard'
@@ -315,6 +315,40 @@ export function ManagementPortal({ tab, auth, refreshSignal }: { tab: Management
       {tab === 'mgmt_dashboard' && (
         loading ? <LoadingBlock /> : (
           <div className="space-y-6">
+            <PageIntro
+              title="Management Overview"
+              subtitle="Department Command Dashboard"
+              who="Management and above"
+              what="Department-wide analytics, personnel counts, duty status, pending applications, LOAs, and roadwork requests."
+              next="Review department stats, check pending items requiring your attention, and navigate to specific management functions using the sidebar."
+            />
+            <GuidancePanel
+              title="Management Dashboard Guide"
+              sections={[
+                {
+                  heading: 'Key Metrics',
+                  items: [
+                    { label: 'Total Personnel', description: 'Count of all active employees in the department.' },
+                    { label: 'On Duty Now', description: 'Employees currently clocked in and on duty.' },
+                    { label: 'Pending Apps', description: 'Recruitment applications awaiting review.' },
+                    { label: 'Pending LOAs', description: 'Leave of Absence requests awaiting approval.' },
+                    { label: 'Pending Roadwork', description: 'Roadwork requests awaiting approval.' },
+                  ]
+                },
+                {
+                  heading: 'What You Can Do',
+                  items: [
+                    { label: 'Employee Directory', description: 'View and manage all employees, ranks, divisions, and status.' },
+                    { label: 'Applications', description: 'Review and approve/deny recruitment applications.' },
+                    { label: 'LOA Reviews', description: 'Approve or decline Leave of Absence requests.' },
+                    { label: 'Roadwork Approvals', description: 'Review and approve roadwork requests.' },
+                    { label: 'Announcements & Docs', description: 'Publish announcements to website and Discord.' },
+                    { label: 'Fleet Management', description: 'Manage vehicles and maintenance records.' },
+                  ]
+                }
+              ]}
+              open={false}
+            />
             <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
               <StatCard label="Total Personnel" value={analytics?.department?.totalEmployees ?? 0} icon={Users} />
               <StatCard label="On Duty Now" value={analytics?.department?.onDutyEmployees ?? 0} icon={Check} accent="emerald" />
@@ -874,7 +908,7 @@ export function ManagementPortal({ tab, auth, refreshSignal }: { tab: Management
         <div className="grid lg:grid-cols-2 gap-6">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-4 text-xs">
             <h3 className="font-bold text-base">Publish Announcement (Website + Discord)</h3>
-            <form onSubmit={async (e) => { e.preventDefault(); await api.post('/api/operations/announcements', annForm); setAnnForm({ title: '', content: '', divisionCode: '', isPublic: true, postToDiscord: true }); setMsg({ type: 'success', text: 'Announcement published.' }); loadData(); }} className="space-y-2">
+            <form onSubmit={async (e) => { e.preventDefault(); try { const r = await api.post('/api/operations/announcements', annForm); const ds = r.data?.discordSync || { status: 'skipped' }; let text = 'Announcement published to website.'; if (ds.status === 'completed') text += ' Synced to Discord.'; else if (ds.status === 'failed') text += ' Discord sync failed, will retry automatically.'; else if (ds.status === 'skipped') text += ' Discord sync disabled.'; setAnnForm({ title: '', content: '', divisionCode: '', isPublic: true, postToDiscord: true }); setMsg({ type: 'success', text }); loadData(); } catch (err: any) { setMsg({ type: 'error', text: err.response?.data?.error || 'Failed to publish announcement.' }); } }} className="space-y-2">
               <input required placeholder="Title *" value={annForm.title} onChange={e => setAnnForm({ ...annForm, title: e.target.value })} className="w-full p-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
               <select value={annForm.divisionCode} onChange={e => setAnnForm({ ...annForm, divisionCode: e.target.value })} className="w-full p-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
                 <option value="">Department-Wide</option>

@@ -223,7 +223,7 @@ function requireFTO(req, res, next) {
 }
 
 function requireOOS(req, res, next) {
-  if (!req.permissions?.isOOS) {
+  if (!req.permissions?.isOOS && !req.permissions?.isExecutive) {
     return res.status(403).json({ error: 'Office of Standards (OOS) authorization required. Management does not automatically grant OOS access.' });
   }
   next();
@@ -232,6 +232,24 @@ function requireOOS(req, res, next) {
 function requireOOSLead(req, res, next) {
   if (!req.permissions?.isOOSLead) {
     return res.status(403).json({ error: 'OOS Lead Agent or Department Oversight authorization required.' });
+  }
+  next();
+}
+
+function requireOOSLeadOrExecutive(req, res, next) {
+  if (!req.permissions?.isOOSLead && !req.permissions?.isExecutive) {
+    return res.status(403).json({ error: 'OOS Lead Agent or Executive Board authorization required.' });
+  }
+  next();
+}
+
+function requireActiveOOSInvestigator(req, res, next) {
+  if (!req.permissions?.isOOS && !req.permissions?.isExecutive) {
+    return res.status(403).json({ error: 'Office of Standards (OOS) authorization required.' });
+  }
+  const emp = req.employee;
+  if (emp && emp.oos_role === 'Trainee Agent') {
+    return res.status(403).json({ error: 'OOS Trainees are not authorized to access the main OOS investigator systems. Use the OOS Trainee Training Area.' });
   }
   next();
 }
@@ -313,6 +331,8 @@ module.exports = {
   requireFTO,
   requireOOS,
   requireOOSLead,
+  requireOOSLeadOrExecutive,
+  requireActiveOOSInvestigator,
   requireExecutive,
   requireDirector,
   requireDivision,

@@ -4,7 +4,9 @@ require('dotenv').config({ path: path.resolve(__dirname, '.env') });
 const { Client, GatewayIntentBits, REST, Routes, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, SlashCommandBuilder } = require('discord.js');
 const { apiFor, API_URL, isConfiguredInternalApiKey } = require('./apiClient');
 const { buildMainCommands, buildOosCommand } = require('./commands/registry');
+const { getRegistrationPlan } = require('./registrationMode');
 const { dispatchCommand } = require('./handlers/commandDispatcher');
+const { isAllowed } = require('./commands/invocationRegistry');
 const { handleAutomaticCommand } = require('./handlers/automaticCommands');
 const { handlePanelButton, handleModalSubmit } = require('./handlers/panels');
 const {
@@ -91,13 +93,11 @@ client.once('ready', async () => {
   );
 
   try {
-    if (process.env.DISCORD_CLIENT_ID && process.env.DISCORD_GUILD_ID) {
-      await rest.put(Routes.applicationGuildCommands(process.env.DISCORD_CLIENT_ID, process.env.DISCORD_GUILD_ID), { body: mainCommands });
-      console.log(`✅ Registered ${mainCommands.length} slash commands to Main DOT Guild!`);
-    }
-    if (process.env.DISCORD_CLIENT_ID && process.env.OOS_GUILD_ID && process.env.OOS_GUILD_ID !== process.env.DISCORD_GUILD_ID) {
-      await rest.put(Routes.applicationGuildCommands(process.env.DISCORD_CLIENT_ID, process.env.OOS_GUILD_ID), { body: oosOnlyCommands });
-      console.log('✅ Registered separate OOS slash command group to OOS Guild!');
+    const plan = getRegistrationPlan(process.env);
+    for (const target of plan) {
+      const body = target.includeOos ? oosOnlyCommands : mainCommands.filter(c => c.name !== 'oos');
+      await rest.put(Routes.applicationGuildCommands(process.env.DISCORD_CLIENT_ID, target.guildId), { body });
+      console.log(`✅ Registered ${body.length} slash commands to guild ${target.guildId}!`);
     }
   } catch (error) {
     console.error('❌ Failed to register slash commands:', error.message);
@@ -128,7 +128,7 @@ client.once('ready', async () => {
       apiFor(message.author.id).post('/api/announcements/sync', { title, content, discord_message_id: message.id, author_name: message.member?.displayName || message.author.username }).catch(() => {});
     }
 
-    const prefix = message.content.startsWith('.') ? '.' : (message.content.startsWith('-') ? '-' : null);
+    const prefix = message.content.startsWith('.') ? '.' : null;
     if (!prefix) return;
 
     const rawBody = message.content.slice(1).trim();
@@ -137,6 +137,11 @@ client.once('ready', async () => {
     const tokens = rawBody.match(/"[^"]+"|\S+/g)?.map(t => t.replace(/^"|"$/g, '')) || [];
     const commandName = (tokens[0] || '').toLowerCase();
     const args = tokens.slice(1);
+    const invocationType = 'dot';
+
+    if (!isAllowed(commandName, invocationType)) {
+      return message.reply(`❌ \`${commandName}\` is not available via the \`${prefix}\` prefix.`);
+    }
 
     if (prefix === '.' && await handleAutomaticCommand(message, commandName, args)) return;
 
@@ -244,7 +249,7 @@ client.on('interactionCreate', async (interaction) => {
 
       return dispatchCommand({
         commandName: interaction.commandName, subcommand, actor: interaction.user, member: interaction.member, guild: interaction.guild, channel: interaction.channel, args: [], restText: '',
-        getOptionUser: (n) => interaction.options.getUser(n), getOptionString: (n) => interaction.options.getString(n), getOptionInt: (n) => interaction.options.getInteger(n),
+        getOptionUser: (n) => interaction.options.getUser(n), getOptionString: (n) => interaction.options.getString(n), getOptionInt: (n) => interaction.options.getInteger(n), getOptionAttachment: (n) => interaction.options.getAttachment(n),
         reply: async (payload) => {
           if (typeof payload === 'string') return interaction.editReply(payload);
           const { ephemeral, ...clean } = payload;

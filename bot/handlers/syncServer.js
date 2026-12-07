@@ -295,8 +295,33 @@ function createSyncServer(client) {
               .setFooter({ text: `Posted by ${payload.authorName || 'DOT Management'}${payload.divisionCode ? ` • ${payload.divisionCode}` : ''}` })
               .setColor(0xEA580C)
               .setTimestamp();
-            await ch.send({ embeds: [embed] });
+
+            // Duplicate prevention: check if this announcement already has a Discord message ID
+            const api = apiFor();
+            const existing = await api.get(`/api/announcements/${payload.id}`).catch(() => null);
+            if (existing?.data?.discord_message_id) {
+              res.json({ success: true, duplicate: true, discordMessageId: existing.data.discord_message_id });
+              return;
+            }
+
+            const sent = await ch.send({ embeds: [embed] });
+
+            // Store the Discord message ID back to the backend for duplicate prevention and correlation
+            try {
+              await api.patch(`/api/announcements/${payload.id}/discord-message-id`, {
+                discordMessageId: sent.id
+              });
+            } catch (cbErr) {
+              console.error(`Failed to store Discord message ID for announcement ${payload.id}:`, cbErr.message);
+            }
+
+            res.json({ success: true, discordMessageId: sent.id });
+            return;
+          } else {
+            throw new Error('Announcements channel not found or not accessible');
           }
+        } else {
+          throw new Error('Announcements channel is not configured');
         }
       } else if (taskType === 'POST_ROADWORK_NOTICE') {
         const chanId = channelsMap['CHANNEL_ROADWORK']?.channelId || process.env.CHANNEL_ROADWORK || channelsMap['CHANNEL_ANNOUNCEMENTS']?.channelId;

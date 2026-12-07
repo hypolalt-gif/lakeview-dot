@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const db = require('../database');
-const { sanitizeString } = require('../utils/security');
+const { sanitizeString, sanitizeHtml } = require('../utils/security');
 const { logAudit } = require('../utils/audit');
 const { getAllSettings, setSetting } = require('../services/settingsService');
 const { enqueueAndDispatch, retrySyncTask, processDueSyncTasks } = require('../services/syncService');
@@ -504,6 +504,175 @@ router.get('/backup', verifyToken, requireDirector, async (req, res) => {
       try { fs.unlinkSync(tmpFile); } catch {}
       if (err) console.error('Backup download cleanup error:', err.message);
     });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==================== CONTENT MANAGEMENT SYSTEM (CMS) ====================
+
+// List all website content (Executive only)
+router.get('/cms/content', verifyBotOrToken, requireExecutive, (req, res) => {
+  try {
+    const { section, published } = req.query;
+    let sql = `SELECT id, content_key, content_value, content_type, section, is_published, version, updated_by_name, created_at, updated_at FROM website_content WHERE 1=1`;
+    const params = [];
+    if (section) { sql += ` AND section = ?`; params.push(section); }
+    if (published !== undefined) { sql += ` AND is_published = ?`; params.push(published === 'true' ? 1 : 0); }
+    sql += ` ORDER BY section ASC, content_key ASC`;
+    res.json(db.prepare(sql).all(...params));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Get specific content with version history (Executive only)
+router.get('/cms/content/:key', verifyBotOrToken, requireExecutive, (req, res) => {
+  try {
+    const content = db.prepare(`SELECT * FROM website_content WHERE content_key = ?`).get(req.params.key);
+    if (!content) return res.status(404).json({ error: 'Content not found' });
+    const versions = db.prepare(`SELECT * FROM website_content_versions WHERE content_key = ? ORDER BY version DESC`).all(req.params.key);
+    res.json({ content, versions });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Create or update website content (Executive only)
+router.put('/cms/content/:key', verifyToken, requireExecutive, (req, res) => {
+  try {
+    const { content_value, content_type, section, is_published, reason } = req.body;
+    if (content_value === undefined) return res.status(400).json({ error: 'content_value is required' });
+
+    const normalizedType = content_type || 'text';
+    const normalizedSection = section || 'general';
+    const isPublished = is_published !== false ? 1 : 0;
+    const actorName = req.employee?.display_name || 'Executive Board';
+    const actorId = req.employee?.id || null;
+
+    let sanitizedValue = content_value;
+    if (normalizedType === 'html') {
+      sanitizedValue = sanitizeHtml(String(content_value));
+    }
+
+    const existing = db.prepare(`SELECT * FROM website_content WHERE content_key = ?`).get(req.params.key);
+
+    if (existing) {
+      db.prepare(`INSERT INTO website_content_versions (content_key, content_value, version, updated_by, updated_by_name)
+        VALUES (?, ?, ?, ?, ?)`).run(
+        req.params.key, existing.content_value, existing.version, existing.updated_by, existing.updated_by_name
+      );
+
+      db.prepare(`
+        UPDATE website_content
+        SET content_value = ?, content_type = ?, section = ?, is_published = ?,
+            version = version + 1, updated_by = ?, updated_by_name = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE content_key = ?
+      `).run(sanitizedValue, normalizedType, normalizedSection, isPublished, actorId, actorName, req.params.key);
+    } else {
+      db.prepare(`
+        INSERT INTO website_content (content_key, content_value, content_type, section, is_published, version, updated_by, updated_by_name)
+        VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+      `).run(req.params.key, sanitizedValue, normalizedType, normalizedSection, isPublished, actorId, actorName);
+    }
+
+    logAudit({
+      actionType: 'WEBSITE_CONTENT_UPDATED',
+      actorId,
+      actorName,
+      relatedRecordId: req.params.key,
+      previousValue: existing ? { content_value: existing.content_value, is_published: Boolean(existing.is_published) } : null,
+      newValue: { content_value: sanitizedValue, content_type: normalizedType, section: normalizedSection, is_published: Boolean(isPublished) },
+      reason,
+      source: 'website'
+    });
+
+    res.json({ success: true, key: req.params.key });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Publish/unpublish website content (Executive only)
+router.post('/cms/content/:key/publish', verifyToken, requireExecutive, (req, res) => {
+  try {
+    const { is_published, reason } = req.body;
+    if (is_published === undefined) return res.status(400).json({ error: 'is_published is required' });
+
+    const existing = db.prepare(`SELECT * FROM website_content WHERE content_key = ?`).get(req.params.key);
+    if (!existing) return res.status(404).json({ error: 'Content not found' });
+
+    const actorName = req.employee?.display_name || 'Executive Board';
+    const actorId = req.employee?.id || null;
+
+    db.prepare(`UPDATE website_content SET is_published = ?, updated_by = ?, updated_by_name = ?, updated_at = CURRENT_TIMESTAMP WHERE content_key = ?`)
+      .run(is_published ? 1 : 0, actorId, actorName, req.params.key);
+
+    logAudit({
+      actionType: 'WEBSITE_CONTENT_PUBLISHED',
+      actorId,
+      actorName,
+      relatedRecordId: req.params.key,
+      previousValue: { is_published: Boolean(existing.is_published) },
+      newValue: { is_published: Boolean(is_published) },
+      reason,
+      source: 'website'
+    });
+
+    res.json({ success: true, key: req.params.key, is_published: Boolean(is_published) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Restore content to a previous version (Executive only)
+router.post('/cms/content/:key/restore', verifyToken, requireExecutive, (req, res) => {
+  try {
+    const { version, reason } = req.body;
+    if (version === undefined) return res.status(400).json({ error: 'version is required' });
+
+    const existing = db.prepare(`SELECT * FROM website_content WHERE content_key = ?`).get(req.params.key);
+    if (!existing) return res.status(404).json({ error: 'Content not found' });
+
+    const targetVersion = db.prepare(`SELECT * FROM website_content_versions WHERE content_key = ? AND version = ?`).get(req.params.key, version);
+    if (!targetVersion) return res.status(404).json({ error: 'Version not found' });
+
+    const actorName = req.employee?.display_name || 'Executive Board';
+    const actorId = req.employee?.id || null;
+
+    db.prepare(`INSERT INTO website_content_versions (content_key, content_value, version, updated_by, updated_by_name)
+      VALUES (?, ?, ?, ?, ?)`).run(
+      req.params.key, existing.content_value, existing.version, existing.updated_by, existing.updated_by_name
+    );
+
+    db.prepare(`
+      UPDATE website_content
+      SET content_value = ?, version = version + 1, updated_by = ?, updated_by_name = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE content_key = ?
+    `).run(targetVersion.content_value, actorId, actorName, req.params.key);
+
+    logAudit({
+      actionType: 'WEBSITE_CONTENT_RESTORED',
+      actorId,
+      actorName,
+      relatedRecordId: req.params.key,
+      previousValue: { version: existing.version },
+      newValue: { version: existing.version + 1, restored_from: version },
+      reason,
+      source: 'website'
+    });
+
+    res.json({ success: true, key: req.params.key, restored_from: version });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Get version history for content (Executive only)
+router.get('/cms/content/:key/versions', verifyBotOrToken, requireExecutive, (req, res) => {
+  try {
+    const versions = db.prepare(`SELECT * FROM website_content_versions WHERE content_key = ? ORDER BY version DESC`).all(req.params.key);
+    res.json({ versions });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

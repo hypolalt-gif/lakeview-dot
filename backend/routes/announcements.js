@@ -5,6 +5,7 @@ const { broadcast } = require('../services/realtime');
 const { verifyBotOrToken } = require('../middleware/auth');
 
 const router = express.Router();
+const DISCORD_ID_PATTERN = /^\d{15,22}$/;
 
 // Public announcements for the website
 router.get('/', (req, res) => {
@@ -49,6 +50,31 @@ router.post('/sync', verifyBotOrToken, (req, res) => {
 
     broadcast('announcements:updated', { action: 'synced' });
     res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Bot callback: store the Discord message ID after a website-originated announcement is posted
+router.patch('/:id/discord-message-id', verifyBotOrToken, (req, res) => {
+  try {
+    const { discordMessageId } = req.body;
+    if (!discordMessageId || !DISCORD_ID_PATTERN.test(String(discordMessageId))) {
+      return res.status(400).json({ error: 'A valid discordMessageId is required.' });
+    }
+
+    const announcement = db.prepare('SELECT id, discord_message_id FROM announcements WHERE id = ?').get(req.params.id);
+    if (!announcement) return res.status(404).json({ error: 'Announcement not found' });
+
+    // Idempotent: already has a message ID, do not overwrite
+    if (announcement.discord_message_id) {
+      return res.json({ success: true, alreadySet: true, discordMessageId: announcement.discord_message_id });
+    }
+
+    db.prepare('UPDATE announcements SET discord_message_id = ? WHERE id = ?').run(discordMessageId, req.params.id);
+
+    broadcast('announcements:updated', { action: 'discord_message_stored', id: Number(req.params.id), discordMessageId });
+    res.json({ success: true, discordMessageId });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

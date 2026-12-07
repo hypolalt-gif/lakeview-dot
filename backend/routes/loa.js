@@ -130,6 +130,13 @@ router.post('/action', verifyBotOrToken, async (req, res) => {
     const reviewerId = req.employee?.id || null;
     const reviewerName = req.employee?.display_name || 'Management';
 
+    if (
+      reviewerId === loa.emp_db_id ||
+      (req.user?.discord_id && req.user.discord_id === loa.discord_id)
+    ) {
+      return res.status(403).json({ error: 'You cannot review your own LOA request.' });
+    }
+
     if (action === 'approve') {
       db.prepare(`
         UPDATE loa_requests

@@ -6,6 +6,7 @@ const { hashPassword, verifyPassword, generateId, sanitizeString } = require('..
 const { logAudit } = require('../utils/audit');
 const { verifyToken, verifyBotOrToken, computePermissions, loadActorByUserId } = require('../middleware/auth');
 const { serializeEmployee } = require('../utils/employeeVisibility');
+const { isConfiguredInternalApiKey, internalApiKeyMatches } = require('../utils/internalApiKey');
 
 const router = express.Router();
 
@@ -67,11 +68,12 @@ router.get('/setup-status', (req, res) => {
 // One-time initial Director account creation (only works when no passworded Director exists yet)
 router.post('/setup-director', (req, res) => {
   try {
-    const existingDirector = db.prepare(`
-      SELECT id FROM users WHERE is_director = 1 AND password_hash IS NOT NULL
-    `).get();
-    if (existingDirector) {
-      return res.status(403).json({ error: 'Initial Director account has already been configured.' });
+    const setupKey = process.env.INITIAL_DIRECTOR_SETUP_KEY;
+    if (!isConfiguredInternalApiKey(setupKey)) {
+      return res.status(503).json({ error: 'Initial Director setup is not securely configured on the backend.' });
+    }
+    if (!internalApiKeyMatches(req.body?.setupKey, setupKey)) {
+      return res.status(403).json({ error: 'A valid one-time Director setup key is required.' });
     }
 
     const username = sanitizeString(req.body.username || 'hypol17', 64);
@@ -86,6 +88,15 @@ router.post('/setup-director', (req, res) => {
     const passwordHash = hashPassword(password);
 
     const tx = db.transaction(() => {
+      const existingDirector = db.prepare(`
+        SELECT id FROM users WHERE is_director = 1 AND password_hash IS NOT NULL
+      `).get();
+      if (existingDirector) {
+        const error = new Error('Initial Director account has already been configured.');
+        error.statusCode = 403;
+        throw error;
+      }
+
       const userInsert = db.prepare(`
         INSERT INTO users (discord_id, discord_username, username, password_hash, is_admin, is_director, is_executive, is_active, last_login)
         VALUES (?, ?, ?, ?, 1, 1, 1, 1, CURRENT_TIMESTAMP)
@@ -135,7 +146,7 @@ router.post('/setup-director', (req, res) => {
     const permissions = computePermissions(user, employee);
     res.json({ token, user, employee: serializeEmployee(employee, 'executive'), permissions });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 
