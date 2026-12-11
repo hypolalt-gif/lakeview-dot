@@ -1,6 +1,7 @@
 const express = require('express');
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
-const { INTERNAL_KEY, apiFor, isConfiguredInternalApiKey, internalApiKeyMatches } = require('../apiClient');
+const { INTERNAL_KEY, BOT_API_SECRET, apiFor, isConfiguredInternalApiKey, internalApiKeyMatches } = require('../apiClient');
+const voiceHandler = require('./voiceHandler');
 
 const DISCORD_ID_PATTERN = /^\d{15,22}$/;
 const RANKS = new Set([
@@ -74,10 +75,15 @@ function validSyncContext(context) {
 }
 
 function requireInternalKey(req, res, next) {
-  if (!isConfiguredInternalApiKey(INTERNAL_KEY)) {
+  const validKeys = [INTERNAL_KEY, BOT_API_SECRET].filter(Boolean);
+  if (!validKeys.some(k => isConfiguredInternalApiKey(k))) {
     return res.status(503).json({ error: 'Internal API authentication is not configured.' });
   }
-  if (!internalApiKeyMatches(req.headers['x-internal-key'], INTERNAL_KEY)) {
+  const providedHeader = req.headers['x-internal-key'];
+  const authHeader = req.headers.authorization;
+  const providedBearer = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  const matched = validKeys.some(k => internalApiKeyMatches(providedHeader, k) || internalApiKeyMatches(providedBearer, k));
+  if (!matched) {
     return res.status(401).json({ error: 'Internal service authentication required.' });
   }
   next();
@@ -384,6 +390,44 @@ function createSyncServer(client) {
     } catch (err) {
       console.error(`Sync task ${taskType} error:`, err.message);
       res.status(500).json({ error: 'Discord synchronization failed.' });
+    }
+  });
+
+  app.get('/internal/voice/status', requireInternalKey, (req, res) => {
+    res.json({ guilds: voiceHandler.getAllVoiceStates() });
+  });
+
+  app.post('/internal/voice/speak', requireInternalKey, async (req, res) => {
+    try {
+      const { text, guildId, channelId, priority = 'normal', voiceName = '', speechRate = 0, volume = 100, requestedBy = 'Website' } = req.body || {};
+      if (!text || !guildId || !channelId) return res.status(400).json({ error: 'text, guildId, and channelId are required.' });
+      const guild = client.guilds.cache.get(guildId) || await client.guilds.fetch(guildId).catch(() => null);
+      const channel = guild ? (guild.channels.cache.get(channelId) || await guild.channels.fetch(channelId).catch(() => null)) : null;
+      if (!channel || !channel.isVoiceBased?.()) return res.status(404).json({ error: 'Target voice channel not found.' });
+      const item = await voiceHandler.enqueueSpeech(channel, text, { priority, voiceName, speechRate, volume, requestedBy });
+      res.json({ success: true, itemId: item.id, channelName: channel.name });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post('/internal/voice/control', requireInternalKey, async (req, res) => {
+    try {
+      const { action, guildId, channelId } = req.body || {};
+      if (!guildId) return res.status(400).json({ error: 'guildId required' });
+      if (action === 'join') {
+        const guild = client.guilds.cache.get(guildId) || await client.guilds.fetch(guildId).catch(() => null);
+        const ch = guild && channelId ? (guild.channels.cache.get(channelId) || await guild.channels.fetch(channelId).catch(() => null)) : null;
+        if (!ch || !ch.isVoiceBased?.()) return res.status(404).json({ error: 'Voice channel not found.' });
+        return res.json(await voiceHandler.joinChannel(ch));
+      }
+      if (action === 'leave') return res.json({ left: voiceHandler.leaveChannel(guildId) });
+      if (action === 'pause') return res.json({ paused: voiceHandler.pausePlayback(guildId) });
+      if (action === 'resume') return res.json({ resumed: voiceHandler.resumePlayback(guildId) });
+      if (action === 'stop' || action === 'clear-queue') return res.json({ stopped: voiceHandler.stopPlayback(guildId, true) });
+      return res.status(400).json({ error: 'Unknown voice control action.' });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
     }
   });
 

@@ -18,6 +18,7 @@ runMigrations(db);
 seedDefaults(db);
 
 db.getDbPath = () => DB_PATH;
+db.isTurso = false;
 
 console.log(`✅ Database initialized successfully (${DB_PATH})`);
 module.exports = db;

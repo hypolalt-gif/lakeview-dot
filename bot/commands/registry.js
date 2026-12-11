@@ -215,8 +215,160 @@ function buildMainCommands() {
     // FTO Group
     buildFtoCommand(),
     // Executive Group
-    buildExecutiveCommand()
-    // OOS Group is registered only in the OOS guild (see bot.js)
+    buildExecutiveCommand(),
+
+    // ==================== SECTION 27: VOICE & TTS ====================
+    new SlashCommandBuilder()
+      .setName('tts')
+      .setDescription('Speak text in your current voice channel via local TTS')
+      .addStringOption(o => o.setName('text').setDescription('Text to speak').setRequired(true))
+      .addStringOption(o => o.setName('priority').setDescription('Playback priority').addChoices({ name: 'Normal', value: 'normal' }, { name: 'High', value: 'high' }, { name: 'Emergency', value: 'emergency' }))
+      .addIntegerOption(o => o.setName('speed').setDescription('Speech speed (-5 to 5)')),
+    new SlashCommandBuilder()
+      .setName('say')
+      .setDescription('Speak text aloud in your voice channel')
+      .addStringOption(o => o.setName('text').setDescription('Text to speak').setRequired(true)),
+    new SlashCommandBuilder()
+      .setName('voicejoin')
+      .setDescription('Join your current voice channel or a specified voice channel')
+      .addChannelOption(o => o.setName('channel').setDescription('Voice channel (optional)')),
+    new SlashCommandBuilder().setName('voiceleave').setDescription('Disconnect the bot from the voice channel'),
+    new SlashCommandBuilder().setName('voicequeue').setDescription('View the current voice TTS queue'),
+    new SlashCommandBuilder().setName('voicestatus').setDescription('Check voice connection and playback status'),
+    new SlashCommandBuilder().setName('voicestop').setDescription('Stop playback and clear the voice queue'),
+    new SlashCommandBuilder().setName('voicepause').setDescription('Pause current voice playback'),
+    new SlashCommandBuilder().setName('voiceresume').setDescription('Resume paused voice playback'),
+
+    // ==================== SECTION 27: TICKETS ====================
+    new SlashCommandBuilder()
+      .setName('ticket')
+      .setDescription('Open a support ticket modal')
+      .addStringOption(o => o.setName('category').setDescription('Ticket category').addChoices(
+        { name: 'General Support', value: 'dot_general_btn' },
+        { name: 'Management Support', value: 'dot_mgmt_btn' },
+        { name: 'Personnel Support', value: 'dot_personnel_btn' },
+        { name: 'Training Support', value: 'dot_training_btn' },
+        { name: 'Recruitment Support', value: 'dot_recruitment_btn' },
+        { name: 'Website Support', value: 'dot_website_btn' },
+        { name: 'Technical Support', value: 'dot_technical_btn' },
+        { name: 'OOS Support', value: 'dot_oos_btn' }
+      )),
+    new SlashCommandBuilder()
+      .setName('ticketpanel')
+      .setDescription('[Management] Deploy a support ticket panel in this channel')
+      .addStringOption(o => o.setName('mode').setDescription('Panel layout').addChoices({ name: 'All 8 Categories', value: 'full' }, { name: 'Standard (General + Management)', value: 'basic' })),
+    new SlashCommandBuilder()
+      .setName('ticketinfo')
+      .setDescription('View ticket metadata and AI triage explanation')
+      .addStringOption(o => o.setName('ticket_id').setDescription('Ticket ID (TKT-...)').setRequired(true)),
+    new SlashCommandBuilder()
+      .setName('ticketclaim')
+      .setDescription('[Staff] Claim a support ticket')
+      .addStringOption(o => o.setName('ticket_id').setDescription('Ticket ID (TKT-...)').setRequired(true)),
+    new SlashCommandBuilder()
+      .setName('ticketclose')
+      .setDescription('[Staff] Close a support ticket and save transcript')
+      .addStringOption(o => o.setName('ticket_id').setDescription('Ticket ID (TKT-...)').setRequired(true))
+      .addStringOption(o => o.setName('reason').setDescription('Closure reason')),
+    new SlashCommandBuilder()
+      .setName('ticketreopen')
+      .setDescription('[Staff] Reopen a closed support ticket')
+      .addStringOption(o => o.setName('ticket_id').setDescription('Ticket ID (TKT-...)').setRequired(true)),
+    new SlashCommandBuilder()
+      .setName('ticketpriority')
+      .setDescription('[Staff] Change ticket priority')
+      .addStringOption(o => o.setName('ticket_id').setDescription('Ticket ID (TKT-...)').setRequired(true))
+      .addStringOption(o => o.setName('priority').setDescription('Priority').setRequired(true).addChoices({ name: 'Low', value: 'Low' }, { name: 'Normal', value: 'Normal' }, { name: 'High', value: 'High' }, { name: 'Urgent', value: 'Urgent' })),
+    new SlashCommandBuilder()
+      .setName('ticketassign')
+      .setDescription('[Staff] Assign a staff member to a ticket')
+      .addStringOption(o => o.setName('ticket_id').setDescription('Ticket ID (TKT-...)').setRequired(true))
+      .addUserOption(o => o.setName('staff').setDescription('Staff member').setRequired(true)),
+    new SlashCommandBuilder()
+      .setName('tickettranscript')
+      .setDescription('[Staff] Archive a transcript for the current ticket channel')
+      .addStringOption(o => o.setName('ticket_id').setDescription('Ticket ID (TKT-...)').setRequired(true)),
+    new SlashCommandBuilder().setName('ticketstats').setDescription('[Staff] View support ticket analytics'),
+
+    // ==================== SECTION 27: ANNOUNCEMENTS ====================
+    new SlashCommandBuilder().setName('announcement').setDescription('View latest published announcements'),
+    new SlashCommandBuilder()
+      .setName('announcementpublish')
+      .setDescription('[Management] Publish an announcement to website & Discord')
+      .addStringOption(o => o.setName('title').setDescription('Title').setRequired(true))
+      .addStringOption(o => o.setName('content').setDescription('Message content').setRequired(true))
+      .addStringOption(o => o.setName('division').setDescription('Division code (optional)')),
+    new SlashCommandBuilder()
+      .setName('announcementedit')
+      .setDescription('[Management] Edit an existing announcement')
+      .addIntegerOption(o => o.setName('id').setDescription('Announcement ID').setRequired(true))
+      .addStringOption(o => o.setName('title').setDescription('New title'))
+      .addStringOption(o => o.setName('content').setDescription('New content')),
+    new SlashCommandBuilder().setName('announcementstatus').setDescription('[Management] Check announcement & Discord sync delivery status'),
+    new SlashCommandBuilder()
+      .setName('announcementretry')
+      .setDescription('[Management] Retry Discord delivery for an announcement')
+      .addIntegerOption(o => o.setName('id').setDescription('Announcement ID').setRequired(true)),
+
+    // ==================== SECTION 27: PERSONNEL / TRAINING / WORKLOG ====================
+    new SlashCommandBuilder().setName('personnel').setDescription('[Management] List active LKDOT personnel'),
+    new SlashCommandBuilder()
+      .setName('personnelinfo')
+      .setDescription('View detailed personnel record')
+      .addUserOption(o => o.setName('user').setDescription('Target Discord user')),
+    new SlashCommandBuilder()
+      .setName('personnelstatus')
+      .setDescription('View personnel status & duty state')
+      .addUserOption(o => o.setName('user').setDescription('Target Discord user')),
+    new SlashCommandBuilder()
+      .setName('rank')
+      .setDescription('[Management] View or update an employee rank')
+      .addUserOption(o => o.setName('user').setDescription('Target user').setRequired(true))
+      .addStringOption(o => o.setName('new_rank').setDescription('New rank (optional)').addChoices(...RANKS.map(r => ({ name: r, value: r }))))
+      .addStringOption(o => o.setName('reason').setDescription('Reason')),
+    new SlashCommandBuilder()
+      .setName('division')
+      .setDescription('View details for a specific division')
+      .addStringOption(o => o.setName('code').setDescription('Division code').setRequired(true).addChoices(...DIVISIONS.map(d => ({ name: d, value: d })))),
+    new SlashCommandBuilder().setName('divisions').setDescription('View all LKDOT divisions'),
+    new SlashCommandBuilder().setName('trainingschedule').setDescription('View upcoming training schedule events'),
+    new SlashCommandBuilder()
+      .setName('trainingattendance')
+      .setDescription('[FTO] Log training attendance session')
+      .addUserOption(o => o.setName('trainee').setDescription('Trainee').setRequired(true))
+      .addStringOption(o => o.setName('topic').setDescription('Topic').setRequired(true))
+      .addStringOption(o => o.setName('result').setDescription('Pass/Fail').addChoices({ name: 'Pass', value: 'Pass' }, { name: 'Fail', value: 'Fail' })),
+    new SlashCommandBuilder()
+      .setName('trainingresults')
+      .setDescription('View training results for yourself or a trainee')
+      .addUserOption(o => o.setName('trainee').setDescription('Trainee (optional)')),
+    new SlashCommandBuilder().setName('management').setDescription('[Management] Management summary & pending queues'),
+    new SlashCommandBuilder().setName('applications').setDescription('[Management] View pending recruitment applications'),
+    new SlashCommandBuilder()
+      .setName('assignment')
+      .setDescription('View your assignments or create one (Management)')
+      .addUserOption(o => o.setName('user').setDescription('Assignee (Management)'))
+      .addStringOption(o => o.setName('title').setDescription('Title (Management)')),
+    new SlashCommandBuilder()
+      .setName('worklog')
+      .setDescription('Log a tow, roadside assistance, or maintenance work entry')
+      .addStringOption(o => o.setName('type').setDescription('Log type').setRequired(true).addChoices(
+        { name: 'Tow Log', value: 'Tow Log' },
+        { name: 'Roadside Assistance', value: 'Roadside Assistance' },
+        { name: 'Work Assignment', value: 'Work Assignment' },
+        { name: 'Maintenance Record', value: 'Maintenance Record' }
+      ))
+      .addStringOption(o => o.setName('location').setDescription('Location').setRequired(true))
+      .addStringOption(o => o.setName('summary').setDescription('Work summary').setRequired(true))
+      .addStringOption(o => o.setName('unit').setDescription('Vehicle unit')),
+
+    // ==================== SECTION 27: SYSTEM ====================
+    new SlashCommandBuilder().setName('botstatus').setDescription('[Management] View bot uptime, guilds, and voice state'),
+    new SlashCommandBuilder().setName('health').setDescription('Check backend API and bot health status'),
+    new SlashCommandBuilder().setName('syncstatus').setDescription('[Management] Check pending and failed sync tasks'),
+    new SlashCommandBuilder().setName('syncretry').setDescription('[Executive] Retry all failed website-to-Discord sync tasks'),
+    new SlashCommandBuilder().setName('automation').setDescription('[Management] View persistent automation jobs and last run statuses'),
+    new SlashCommandBuilder().setName('audit').setDescription('[Executive] View recent audit log entries')
   ];
 }
 

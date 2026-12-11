@@ -1,7 +1,8 @@
 const path = require('path');
+const axios = require('axios');
 require('dotenv').config({ path: path.resolve(__dirname, '.env') });
 
-const { Client, GatewayIntentBits, REST, Routes, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, SlashCommandBuilder } = require('discord.js');
+const { Client, GatewayIntentBits, REST, Routes, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, SlashCommandBuilder, MessageFlags } = require('discord.js');
 const { apiFor, API_URL, isConfiguredInternalApiKey } = require('./apiClient');
 const { buildMainCommands, buildOosCommand } = require('./commands/registry');
 const { getRegistrationPlan } = require('./registrationMode');
@@ -9,12 +10,14 @@ const { dispatchCommand } = require('./handlers/commandDispatcher');
 const { isAllowed } = require('./commands/invocationRegistry');
 const { handleAutomaticCommand } = require('./handlers/automaticCommands');
 const { handlePanelButton, handleModalSubmit } = require('./handlers/panels');
+const { buildTicketPanel, handleTicketButton, handleTicketModalSubmit, handleTicketButtonAction } = require('./handlers/tickets');
 const {
   createSyncServer,
   reconcileDiscordMember,
   reconcileAllRoleAssignments
 } = require('./handlers/syncServer');
-const { speakInChannel, playWelcome, leaveChannel } = require('./handlers/voiceHandler');
+const { speakInChannel, playWelcome, leaveChannel, getAllVoiceStates, processDueVoiceAnnouncements } = require('./handlers/voiceHandler');
+const { registry } = require('./commands/invocationRegistry');
 
 if (require.main === module) {
   if (!isConfiguredInternalApiKey()) {
@@ -76,12 +79,42 @@ client.on('guildMemberUpdate', (previous, next) => {
   }
 });
 
-client.on('guildMemberAdd', (member) => {
-  const managedGuildIds = new Set([process.env.DISCORD_GUILD_ID, process.env.OOS_GUILD_ID].filter(Boolean));
+client.on('guildMemberAdd', async (member) => {
+  const managedGuildIds = new Set([process.env.DISCORD_GUILD_ID, process.env.OOS_GUILD_ID, process.env.TEST_GUILD_ID].filter(Boolean));
   if (managedGuildIds.has(member.guild.id)) queueRoleReconciliation(member.id);
+
+  if (welcomeEnabled && process.env.CHANNEL_WELCOME) {
+    const ch = member.guild.channels.cache.get(process.env.CHANNEL_WELCOME) || await member.guild.channels.fetch(process.env.CHANNEL_WELCOME).catch(() => null);
+    if (ch) {
+      const embed = new EmbedBuilder()
+        .setTitle('🏛️ Welcome to Lakeview City Department of Transportation')
+        .setDescription(`Welcome <@${member.id}> to **LKDOT**!\n\n• Visit our portal to apply or sign in using \`/login\`.\n• Run \`.divisions\` to explore divisions or open a support ticket if you need help.`)
+        .setColor(0x1E3A5F)
+        .setTimestamp()
+        .setFooter({ text: 'Keeping Lakeview Moving • LKDOT' });
+      await ch.send({ content: `<@${member.id}>`, embeds: [embed] }).catch(() => {});
+    }
+  }
+  apiFor().post('/api/bot/logs', { category: 'welcome', level: 'info', actorDiscordId: member.id, guildId: member.guild.id, message: `Member joined: ${member.user.tag}` }).catch(() => {});
 });
 
-client.once('ready', async () => {
+client.on('guildMemberRemove', async (member) => {
+  if (process.env.CHANNEL_LEAVE) {
+    const ch = member.guild.channels.cache.get(process.env.CHANNEL_LEAVE) || await member.guild.channels.fetch(process.env.CHANNEL_LEAVE).catch(() => null);
+    if (ch) {
+      const embed = new EmbedBuilder()
+        .setTitle('👋 Member Departed')
+        .setDescription(`**${member.user?.tag || member.id}** (<@${member.id}>) has left the server.`)
+        .setColor(0x64748B)
+        .setTimestamp()
+        .setFooter({ text: 'Lakeview City Department of Transportation' });
+      await ch.send({ embeds: [embed] }).catch(() => {});
+    }
+  }
+  apiFor().post('/api/bot/logs', { category: 'leave', level: 'info', actorDiscordId: member.id, guildId: member.guild.id, message: `Member left: ${member.user?.tag || member.id}` }).catch(() => {});
+});
+
+client.once('clientReady', async () => {
   console.log(`✅ Discord Bot logged in as ${client.user.tag}!`);
 
   const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
@@ -128,6 +161,56 @@ client.once('ready', async () => {
       apiFor(message.author.id).post('/api/announcements/sync', { title, content, discord_message_id: message.id, author_name: message.member?.displayName || message.author.username }).catch(() => {});
     }
 
+    // AI Auto-Responder: respond in unclaimed ticket channels
+    try {
+      const ticketRes = await apiFor().get(`/api/tickets?channelId=${message.channel.id}&status=open`);
+      const tickets = Array.isArray(ticketRes.data) ? ticketRes.data : [];
+      const ticket = tickets[0];
+      if (ticket && ticket.discord_id === message.author.id && ticket.status === 'open' && !ticket.claimed_by) {
+        await message.channel.sendTyping();
+        try {
+          const knowledgeRes = await apiFor().get('/api/ai/knowledge?limit=10');
+          const knowledgeRows = Array.isArray(knowledgeRes.data) ? knowledgeRes.data : [];
+          const knowledgeContext = knowledgeRows.length > 0
+            ? `\n\n## LKDOT Knowledge:\n${knowledgeRows.map((r, i) => `${i + 1}. ${r.knowledge_text}`).join('\n')}\n`
+            : '';
+
+          const fetched = await message.channel.messages.fetch({ limit: 10 });
+          const messages = Array.from(fetched.values())
+            .reverse()
+            .map(m => ({
+              role: m.author.id === message.client.user.id ? 'assistant' : m.author.id === message.author.id ? 'user' : 'system',
+              content: m.content || '[Embed/Attachment]'
+            }));
+
+          const aiResponse = await axios.post(process.env.AI_API_URL || 'http://localhost:11434/v1/chat/completions', {
+            model: process.env.AI_MODEL || 'lkd-ai',
+            messages: [
+              { role: 'system', content: `You are the LKDOT AI Assistant in a support ticket channel. Respond helpfully and briefly to the ticket creator. Use this LKDOT-specific knowledge:${knowledgeContext}` },
+              ...messages
+            ],
+            temperature: 0.3,
+            max_tokens: 300
+          }, {
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${process.env.AI_API_KEY || ''}`
+            },
+            timeout: 15000
+          });
+
+          const replyText = aiResponse.data?.choices?.[0]?.message?.content || 'I am having trouble thinking right now, a staff member will assist you shortly.';
+          await message.channel.send(replyText);
+        } catch (aiErr) {
+          console.error('[AI AUTO-RESPONDER] Error:', aiErr.message);
+          await message.channel.send('I am having trouble thinking right now, a staff member will assist you shortly.');
+        }
+        return;
+      }
+    } catch (err) {
+      console.error('[AI AUTO-RESPONDER] Ticket check error:', err.message);
+    }
+
     const prefix = message.content.startsWith('.') ? '.' : null;
     if (!prefix) return;
 
@@ -170,13 +253,254 @@ client.once('ready', async () => {
       else return message.reply('❌ I am not in a voice channel.');
     }
 
-    const knownCommands = new Set(['ping', 'help', 'login', 'profile', 'hours', 'attendance', 'clockin', 'clockout', 'status', 'assignments', 'training', 'certifications', 'announcements', 'loa', 'complaint', 'roadwork', 'shift-manage', 'leaderboard', 'employee-search', 'employee-create', 'employee-edit', 'employee-rank', 'employee-transfer', 'employee-status', 'employee-notes', 'assign', 'assignment-remove', 'loa-review', 'application-review', 'roadwork-review', 'announcement-create', 'attendance-review', 'department-stats', 'management-dashboard', 'shift-admin', 'panel-deploy', 'oos', 'fto', 'executive']);
+    if (commandName === 'panel') {
+      const subCommand = (args[0] || 'ticket').toLowerCase();
+      if (subCommand === 'ticket') {
+        const panelPayload = buildTicketPanel();
+        return message.channel.send(panelPayload);
+      }
+      return message.reply('Usage: `.panel ticket` — Open the support ticket panel.');
+    }
+
+    if (commandName === 'aiteach') {
+      const hasMgmt = message.member?.roles?.cache?.has(process.env.ROLE_MANAGEMENT);
+      const hasExec = message.member?.roles?.cache?.has(process.env.ROLE_EXECUTIVE);
+      if (!hasMgmt && !hasExec) {
+        return message.reply('❌ `.aiteach` is restricted to Management and Executive staff.');
+      }
+
+      const subCommand = (args[0] || '').toLowerCase();
+
+      if (subCommand === 'list') {
+        try {
+          const api = apiFor(message.author.id);
+          const res = await api.get('/api/ai/knowledge?limit=10');
+          const rows = Array.isArray(res.data) ? res.data : [];
+          if (rows.length === 0) {
+            return message.reply('📭 No AI knowledge entries found.');
+          }
+          const lines = rows.map(r => `• \`#${r.id}\`: ${r.knowledge_text.slice(0, 100)}${r.knowledge_text.length > 100 ? '...' : ''}`).join('\n');
+          return message.reply(`📚 **AI Knowledge (recent 10):**\n${lines}`);
+        } catch (err) {
+          console.error('[AITEACH LIST] Error:', err.message);
+          return message.reply('❌ Failed to list AI knowledge.');
+        }
+      }
+
+      if (subCommand === 'remove') {
+        const id = args[1];
+        if (!id || isNaN(parseInt(id))) {
+          return message.reply('Usage: `.aiteach remove <id>` — Delete a knowledge rule by ID.');
+        }
+        try {
+          const api = apiFor(message.author.id);
+          const row = await api.get(`/api/ai/knowledge/${id}`).then(r => r.data);
+          await api.delete(`/api/ai/knowledge/${id}`);
+          // Log removal to AI_LOG_CHANNEL_ID
+          try {
+            const logChannel = await message.client.channels.fetch(process.env.AI_LOG_CHANNEL_ID).catch(() => null);
+            if (logChannel) {
+              await logChannel.send({
+                embeds: [new EmbedBuilder()
+                  .setTitle('🗑️ AI Knowledge Removed')
+                  .setDescription(`Removed knowledge entry #${id}\n**Text:** ${row.knowledge_text?.slice(0, 500) || 'N/A'}`)
+                  .addFields({ name: 'Removed by', value: `<@${message.author.id}>`, inline: true })
+                  .setColor(0xDC2626)
+                  .setTimestamp()]
+              });
+            }
+          } catch (logErr) {
+            console.error('[AI LOG] Failed to log removal:', logErr.message);
+          }
+          return message.reply(`✅ Knowledge entry #${id} removed.`);
+        } catch (err) {
+          console.error('[AITEACH REMOVE] Error:', err.message);
+          return message.reply(`❌ Failed to remove entry #${id}: ${err.response?.data?.error || err.message}`);
+        }
+      }
+
+      // Default: add
+      const knowledgeText = args.join(' ').trim();
+      if (!knowledgeText) {
+        return message.reply('Usage: `.aiteach add <text>` — Save a rule. Or use `.aiteach list` / `.aiteach remove <id>`.');
+      }
+      try {
+        const api = apiFor(message.author.id);
+        const res = await api.post('/api/ai/knowledge', {
+          knowledge_text: knowledgeText,
+          added_by: message.author.id
+        });
+        // Log addition to AI_LOG_CHANNEL_ID
+        try {
+          const logChannel = await message.client.channels.fetch(process.env.AI_LOG_CHANNEL_ID).catch(() => null);
+          if (logChannel) {
+            await logChannel.send({
+              embeds: [new EmbedBuilder()
+                .setTitle('➕ AI Knowledge Added')
+                .setDescription(`Added knowledge entry #${res.data.id}\n**Text:** ${knowledgeText.slice(0, 500)}`)
+                .addFields({ name: 'Added by', value: `<@${message.author.id}>`, inline: true })
+                .setColor(0x16A34A)
+                .setTimestamp()]
+            });
+          }
+        } catch (logErr) {
+          console.error('[AI LOG] Failed to log addition:', logErr.message);
+        }
+        return message.reply(`✅ AI knowledge saved (ID: \`${res.data.id}\`): "${knowledgeText}"`);
+      } catch (err) {
+        console.error('[AITEACH] Failed to save knowledge:', err.response?.data?.error || err.message);
+        return message.reply(`❌ Failed to save AI knowledge: ${err.response?.data?.error || err.message}`);
+      }
+    }
+
+    if (commandName === 'ticket') {
+      const subCommand = (args[0] || '').toLowerCase();
+      const hasMgmt = message.member?.roles?.cache?.has(process.env.ROLE_MANAGEMENT);
+      const hasExec = message.member?.roles?.cache?.has(process.env.ROLE_EXECUTIVE);
+      if (!hasMgmt && !hasExec) {
+        return message.reply('❌ `.ticket` is restricted to Management and Executive staff.');
+      }
+
+      if (subCommand === 'forceclose') {
+        const ticketId = args[1];
+        const api = apiFor(message.author.id);
+
+        if (ticketId) {
+          // Force close a specific ticket
+          try {
+            const ticket = await api.get(`/api/tickets/${ticketId}`).then(r => r.data);
+            if (!ticket) {
+              return message.reply(`❌ Ticket **${ticketId}** not found in the database.`);
+            }
+            await api.patch(`/api/tickets/${ticketId}/close`, { reason: `Force closed by ${message.author.username}` });
+            // Delete the Discord channel if it still exists
+            if (ticket.channel_id) {
+              try {
+                const channel = await message.guild.channels.fetch(ticket.channel_id).catch(() => null);
+                if (channel) await channel.delete(`Force closed by ${message.author.username}`);
+              } catch {}
+            }
+            return message.reply(`✅ Ticket **${ticketId}** forcefully closed in the database.`);
+          } catch (err) {
+            console.error('[TICKET FORCECLOSE] Error:', err.response?.data?.error || err.message);
+            return message.reply(`❌ Failed to force close ticket: ${err.response?.data?.error || err.message}`);
+          }
+        } else {
+          // Force close all open tickets for the user
+          try {
+            const tickets = await api.get(`/api/tickets?discordId=${message.author.id}&status=open`).then(r => r.data);
+            const arr = Array.isArray(tickets) ? tickets : [];
+            for (const t of arr) {
+              try {
+                await api.patch(`/api/tickets/${t.ticket_id}/close`, { reason: `Force closed by ${message.author.username}` });
+                if (t.channel_id) {
+                  try {
+                    const channel = await message.guild.channels.fetch(t.channel_id).catch(() => null);
+                    if (channel) await channel.delete(`Force closed by ${message.author.username}`);
+                  } catch {}
+                }
+              } catch {}
+            }
+            return message.reply(`✅ Force closed ${arr.length} open ticket(s) in the database.`);
+          } catch (err) {
+            console.error('[TICKET FORCECLOSE] Error:', err.response?.data?.error || err.message);
+            return message.reply(`❌ Failed to force close tickets: ${err.response?.data?.error || err.message}`);
+          }
+        }
+      }
+
+      return message.reply('Usage: `.ticket forceclose <TICKET_ID>` — Force close a ticket in the database. Omit the ID to close all your open tickets.');
+    }
+
+    if (commandName === 'ai') {
+      const subCommand = (args[0] || '').toLowerCase();
+      const hasMgmt = message.member?.roles?.cache?.has(process.env.ROLE_MANAGEMENT);
+      const hasSup = message.member?.roles?.cache?.has(process.env.ROLE_GENERAL_SUPPORT);
+      const hasExec = message.member?.roles?.cache?.has(process.env.ROLE_EXECUTIVE);
+      if (!hasMgmt && !hasSup && !hasExec) {
+        return message.reply('❌ `.ai` is restricted to Management, Supervisory, and Executive staff.');
+      }
+
+      if (subCommand === 'assist') {
+        const question = args.slice(1).join(' ').trim();
+        if (!question) {
+          return message.reply('Usage: `.ai assist <question>` — Ask the AI copilot about this ticket.');
+        }
+        try {
+          // Find current channel's ticket
+          const ticketRes = await apiFor(message.author.id).get(`/api/tickets?channelId=${message.channel.id}&status=open`);
+          const tickets = Array.isArray(ticketRes.data) ? ticketRes.data : [];
+          const ticket = tickets[0];
+          if (!ticket) {
+            return message.reply('❌ No active ticket found in this channel.');
+          }
+
+          // Fetch knowledge
+          const knowledgeRes = await apiFor(message.author.id).get('/api/ai/knowledge?limit=10');
+          const knowledgeRows = Array.isArray(knowledgeRes.data) ? knowledgeRes.data : [];
+          const knowledgeContext = knowledgeRows.length > 0
+            ? `\n\n## LKDOT Knowledge:\n${knowledgeRows.map((r, i) => `${i + 1}. ${r.knowledge_text}`).join('\n')}\n`
+            : '';
+
+          // Fetch last 10 messages for context
+          const fetched = await message.channel.messages.fetch({ limit: 10 });
+          const contextMsgs = Array.from(fetched.values())
+            .reverse()
+            .map(m => `${m.author.username}: ${m.content || '[Embed/Attachment]'}`)
+            .join('\n');
+
+          const aiResponse = await axios.post(process.env.AI_API_URL || 'http://localhost:11434/v1/chat/completions', {
+            model: process.env.AI_MODEL || 'lkd-ai',
+            messages: [
+              { role: 'system', content: `You are the LKDOT AI Staff Copilot. Help staff answer ticket questions accurately based on LKDOT knowledge and ticket context.${knowledgeContext}` },
+              { role: 'user', content: `Ticket context (recent messages):\n${contextMsgs}\n\nStaff question: ${question}` }
+            ],
+            temperature: 0.2,
+            max_tokens: 300
+          }, {
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${process.env.AI_API_KEY || ''}`
+            },
+            timeout: 15000
+          });
+
+          const replyText = aiResponse.data?.choices?.[0]?.message?.content || 'I am having trouble thinking right now, please try again later.';
+          await message.author.send(`🤖 **AI Copilot — Ticket ${ticket.ticket_id}**\n\n${replyText}`);
+          await message.reply('🔐 I sent the AI response to your direct messages.');
+
+          // Log AI assist to AI_LOG_CHANNEL_ID
+          try {
+            const logChannel = await message.client.channels.fetch(process.env.AI_LOG_CHANNEL_ID).catch(() => null);
+            if (logChannel) {
+              await logChannel.send({
+                embeds: [new EmbedBuilder()
+                  .setTitle('🤖 AI Assist Log')
+                  .setDescription(`**Staff:** <@${message.author.id}>\n**Ticket:** ${ticket.ticket_id}\n**Question:** ${question.slice(0, 500)}\n**AI Answer:** ${replyText.slice(0, 1000)}`)
+                  .setColor(0x3B82F6)
+                  .setTimestamp()]
+              });
+            }
+          } catch (logErr) {
+            console.error('[AI LOG] Failed to log AI assist:', logErr.message);
+          }
+        } catch (err) {
+          console.error('[AI ASSIST] Error:', err.message);
+          await message.reply('❌ AI assist failed. Check console for details.');
+        }
+        return;
+      }
+
+      return message.reply('Usage: `.ai assist <question>` — Ask the AI copilot about the current ticket.');
+    }
+
+    const knownCommands = new Set(Object.keys(registry));
 
     if (!knownCommands.has(commandName)) return;
 
     await dispatchCommand({
       commandName, subcommand: null, actor: message.author, member: message.member, guild: message.guild, channel: message.channel, args, restText: args.join(' '),
-      getOptionUser: () => null, getOptionString: () => null, getOptionInt: () => null,
+      getOptionUser: () => null, getOptionString: () => null, getOptionInt: () => null, getOptionChannel: () => null,
       reply: async (payload) => {
         if (typeof payload === 'string') return message.reply(payload);
         const { ephemeral, ...clean } = payload;
@@ -235,21 +559,51 @@ client.once('ready', async () => {
       }
     } catch (err) { console.error('Auto-end LOA check failed:', err.message); }
   }, 30 * 60 * 1000);
+
+  // Sync command registry & start heartbeat + voice scheduler
+  const cmdPayload = Object.values(registry).map(c => ({
+    name: c.name,
+    category: c.oos ? 'oos' : (c.name.startsWith('voice') || ['speak', 'tts', 'say'].includes(c.name) ? 'voice' : (c.name.startsWith('ticket') ? 'tickets' : 'operations')),
+    description: `LKDOT ${c.name} command`,
+    types: c.types
+  }));
+  apiFor().post('/api/bot/commands/sync', { commands: cmdPayload }).catch(() => {});
+
+  const sendHeartbeat = () => {
+    const guilds = Array.from(client.guilds.cache.values()).map(g => ({ id: g.id, name: g.name, memberCount: g.memberCount }));
+    apiFor().post('/api/bot/heartbeat', {
+      botId: 'lkdot-management',
+      botTag: client.user?.tag || 'LKDOT Management#5252',
+      uptimeSeconds: Math.floor(process.uptime()),
+      guildCount: guilds.length,
+      guilds,
+      commandsCount: cmdPayload.length,
+      registrationMode: process.env.BOT_REGISTRATION_MODE || 'test',
+      voiceState: { guilds: getAllVoiceStates() }
+    }).catch(() => {});
+  };
+  sendHeartbeat();
+  setInterval(sendHeartbeat, 30 * 1000);
+  setInterval(() => processDueVoiceAnnouncements(client), 30 * 1000);
 });
 
 client.on('interactionCreate', async (interaction) => {
   try {
     if (interaction.isChatInputCommand()) {
+      if (interaction.commandName === 'ticket') {
+        const catBtn = interaction.options.getString('category') || 'dot_general_btn';
+        return handleTicketButton(interaction, catBtn);
+      }
       if (interaction.commandName === 'speak') {
         await interaction.deferReply();
         return speakInChannel(interaction, interaction.options.getString('text'));
       }
       const subcommand = interaction.options.getSubcommand(false);
-      await interaction.deferReply({ ephemeral: ['oos', 'executive', 'login', 'complaint', 'panel-deploy'].includes(interaction.commandName) });
+      await interaction.deferReply({ flags: ['oos', 'executive', 'login', 'complaint', 'panel-deploy', 'ticketpanel', 'audit'].includes(interaction.commandName) ? MessageFlags.Ephemeral : 0 });
 
       return dispatchCommand({
         commandName: interaction.commandName, subcommand, actor: interaction.user, member: interaction.member, guild: interaction.guild, channel: interaction.channel, args: [], restText: '',
-        getOptionUser: (n) => interaction.options.getUser(n), getOptionString: (n) => interaction.options.getString(n), getOptionInt: (n) => interaction.options.getInteger(n), getOptionAttachment: (n) => interaction.options.getAttachment(n),
+        getOptionUser: (n) => interaction.options.getUser(n), getOptionString: (n) => interaction.options.getString(n), getOptionInt: (n) => interaction.options.getInteger(n), getOptionChannel: (n) => interaction.options.getChannel(n), getOptionAttachment: (n) => interaction.options.getAttachment(n),
         reply: async (payload) => {
           if (typeof payload === 'string') return interaction.editReply(payload);
           const { ephemeral, ...clean } = payload;
@@ -259,14 +613,17 @@ client.on('interactionCreate', async (interaction) => {
       });
     }
 
-    if (interaction.isModalSubmit()) return handleModalSubmit(interaction);
+    if (interaction.isModalSubmit()) {
+      if (interaction.customId.startsWith('modal|ticket')) return handleTicketModalSubmit(interaction);
+      return handleModalSubmit(interaction);
+    }
 
     if (interaction.isButton()) {
       const parts = interaction.customId.split('|');
       if (parts[0] === 'panel') return handlePanelButton(interaction, parts[1]);
       if (parts[0] === 'shift') {
         const [, action, targetId, shiftType] = parts;
-        if (interaction.user.id !== targetId && !interaction.member.roles.cache.has(process.env.ROLE_MANAGEMENT)) return interaction.reply({ content: '❌ This is not your shift panel.', ephemeral: true });
+        if (interaction.user.id !== targetId && !interaction.member.roles.cache.has(process.env.ROLE_MANAGEMENT)) return interaction.reply({ content: '❌ This is not your shift panel.', flags: MessageFlags.Ephemeral });
         try {
           const member = await interaction.guild.members.fetch(targetId);
           if ((action === 'start' || action === 'resume') && process.env.ROLE_ON_DUTY) await member.roles.add(process.env.ROLE_ON_DUTY).catch(() => {});
@@ -277,7 +634,7 @@ client.on('interactionCreate', async (interaction) => {
       }
       if (parts[0] === 'loa') {
         const [, action, requestId, targetId] = parts;
-        await interaction.deferReply({ ephemeral: true });
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         try {
           await apiFor(interaction.user.id).post('/api/loa/action', { requestId, action });
           const label = action === 'approve' ? 'Approved' : 'Declined';
@@ -287,7 +644,7 @@ client.on('interactionCreate', async (interaction) => {
       }
       if (parts[0] === 'app') {
         const [, decision, applicationId] = parts;
-        await interaction.deferReply({ ephemeral: true });
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         try {
           const status = decision === 'accept' ? 'Accepted' : 'Denied';
           await apiFor(interaction.user.id).post(`/api/applications/${applicationId}/review`, { status });
@@ -310,6 +667,13 @@ client.on('interactionCreate', async (interaction) => {
         const originalEmbed = interaction.message.embeds[0];
         const updatedEmbed = EmbedBuilder.from(originalEmbed).setColor(isValid ? 0x16A34A : 0xDC2626).setDescription(originalEmbed.description + `\n\n${isValid ? '✅ **Validated' : '❌ **Dismissed'} by ${interaction.user} at <t:${Math.floor(Date.now() / 1000)}:R>.**`);
         return interaction.update({ embeds: [updatedEmbed], components: [] });
+      }
+      if (['dot_general_btn', 'dot_mgmt_btn', 'dot_personnel_btn', 'dot_training_btn', 'dot_recruitment_btn', 'dot_website_btn', 'dot_technical_btn', 'dot_oos_btn'].includes(interaction.customId)) {
+        return handleTicketButton(interaction, interaction.customId);
+      }
+      if (interaction.customId.startsWith('ticket|')) {
+        const [, action, ticketId] = interaction.customId.split('|');
+        return handleTicketButtonAction(interaction, action, ticketId);
       }
     }
   } catch (err) { console.error('Interaction error:', err); }
@@ -354,7 +718,7 @@ async function renderShiftPanelInteraction(interaction, targetId, shiftType, tar
     return interaction.editReply(payload);
   } catch (err) {
     const msg = err.response?.data?.error || 'Failed to load shift data.';
-    if (isUpdate) return interaction.reply({ content: `❌ ${msg}`, ephemeral: true });
+    if (isUpdate) return interaction.reply({ content: `❌ ${msg}`, flags: MessageFlags.Ephemeral });
     return interaction.editReply(`❌ ${msg}`);
   }
 }

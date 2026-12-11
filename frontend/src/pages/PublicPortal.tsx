@@ -6,7 +6,7 @@ import {
 import { api, type AuthState, DISCORD_INVITE_LINK, formatDateOnly, startDiscordLogin } from '../lib/api';
 import { AlertBanner, Modal, StatCard, StatusBadge, PageIntro, GuidancePanel } from '../components/UI';
 
-export type PublicPageKey = 'home' | 'about' | 'divisions' | 'announcements' | 'roadwork' | 'recruitment' | 'login';
+export type PublicPageKey = 'home' | 'about' | 'divisions' | 'announcements' | 'roadwork' | 'recruitment' | 'handbook' | 'contact' | 'login';
 
 interface PublicPortalProps {
   page: PublicPageKey;
@@ -848,6 +848,77 @@ export function PublicPortal({ page, onNavigate, onLoginSuccess, refreshTrigger,
           </div>
         </div>
       )}
+
+      {/* Handbook Page */}
+      {page === 'handbook' && <HandbookPage getCms={getCms} />}
+
+      {/* Contact Page */}
+      {page === 'contact' && <ContactPage getCms={getCms} setComplaintOpen={setComplaintOpen} />}
+
+    </div>
+  );
+}
+
+export function HandbookPage({ getCms }: { getCms: (key: string, fallback: string) => string }) {
+  return (
+    <div className="max-w-4xl mx-auto px-6 py-12 w-full">
+      <PageIntro
+        title={getCms('handbook.title', 'Employee Handbook')}
+        subtitle="Department policies and standards"
+        who="All employees, applicants, and the public"
+        what="Governing policies, conduct expectations, training requirements, and leave procedures."
+        next="Review each section below. Employees are responsible for knowing and following these standards."
+      />
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-8 space-y-6">
+        <div>
+          <h2 className="font-bold text-lg mb-3">Mission</h2>
+          <p className="text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap">{getCms('handbook.mission', 'To keep Lakeview City roadways safe, accessible, and properly maintained.')}</p>
+        </div>
+        <div>
+          <h2 className="font-bold text-lg mb-3">Expected Conduct</h2>
+          <p className="text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap">{getCms('handbook.expected_conduct', 'Follow the chain of command. Treat colleagues and the public with respect. Maintain accurate logs. Report misconduct through OOS channels.')}</p>
+        </div>
+        <div>
+          <h2 className="font-bold text-lg mb-3">Training Requirements</h2>
+          <p className="text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap">{getCms('handbook.training', 'Complete the Field Training Bureau (FTO) program before independent field duties.')}</p>
+        </div>
+        <div>
+          <h2 className="font-bold text-lg mb-3">Leave of Absence</h2>
+          <p className="text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap">{getCms('handbook.leave', 'Submit LOA requests through the Employee Portal at least 7 days in advance.')}</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ContactPage({ getCms, setComplaintOpen }: { getCms: (key: string, fallback: string) => string; setComplaintOpen: (open: boolean) => void }) {
+  return (
+    <div className="max-w-4xl mx-auto px-6 py-12 w-full">
+      <PageIntro
+        title="Contact Lakeview DOT"
+        subtitle="Get in touch with the department"
+        who="Public, employees, and external partners"
+        what="Support options, Discord server link, and ticket submission."
+        next="Use the Discord server for immediate support or submit a complaint through the portal."
+      />
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-8 space-y-6">
+        <div>
+          <h2 className="font-bold text-lg mb-3">Department Contact</h2>
+          <p className="text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap">{getCms('contact.info', 'Reach Department Command through the official Lakeview DOT Discord server or submit a support ticket directly in Discord.')}</p>
+        </div>
+        <div className="grid sm:grid-cols-2 gap-6">
+          <div className="p-4 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+            <h3 className="font-bold text-sm mb-2">Discord Server</h3>
+            <p className="text-xs text-slate-500 mb-3">Join the official Lakeview DOT Discord for real-time support, announcements, and ticket creation.</p>
+            <a href={DISCORD_INVITE_LINK} target="_blank" rel="noopener noreferrer" className="inline-block px-4 py-2 bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-sm font-bold rounded">Join Discord</a>
+          </div>
+          <div className="p-4 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+            <h3 className="font-bold text-sm mb-2">File / Track Complaint</h3>
+            <p className="text-xs text-slate-500 mb-3">Submit a complaint to the Office of Standards or track an existing complaint by tracking code.</p>
+            <button onClick={() => setComplaintOpen(true)} className="px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white text-sm font-bold rounded">Open Complaint Form</button>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

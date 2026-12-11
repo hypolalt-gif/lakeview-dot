@@ -14,7 +14,16 @@ function internalApiKeyMatches(provided, expected) {
     crypto.timingSafeEqual(expectedBuffer, providedBuffer);
 }
 
+function matchesAnyBotSecret(provided, secrets = []) {
+  if (typeof provided !== 'string' || !provided.trim()) return false;
+  for (const candidate of secrets) {
+    if (internalApiKeyMatches(provided, candidate)) return true;
+  }
+  return false;
+}
+
 module.exports = {
   isConfiguredInternalApiKey,
-  internalApiKeyMatches
+  internalApiKeyMatches,
+  matchesAnyBotSecret
 };

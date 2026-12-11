@@ -296,6 +296,163 @@ router.post('/announcements', verifyBotOrToken, requireManagement, async (req, r
   }
 });
 
+// Edit announcement (Management+)
+router.patch('/announcements/:id', verifyBotOrToken, requireManagement, (req, res) => {
+  try {
+    const ann = db.prepare('SELECT * FROM announcements WHERE id = ?').get(req.params.id);
+    if (!ann) return res.status(404).json({ error: 'Announcement not found' });
+
+    const { title, content, divisionCode, isPublic, isPinned } = req.body || {};
+    db.prepare(`
+      UPDATE announcements SET
+        title = COALESCE(?, title),
+        content = COALESCE(?, content),
+        division_code = COALESCE(?, division_code),
+        is_public = COALESCE(?, is_public),
+        is_pinned = COALESCE(?, is_pinned)
+      WHERE id = ?
+    `).run(
+      title ? sanitizeString(title, 200) : null,
+      content ? sanitizeString(content, 4000) : null,
+      divisionCode !== undefined ? (divisionCode || null) : null,
+      typeof isPublic !== 'undefined' ? (isPublic ? 1 : 0) : null,
+      typeof isPinned !== 'undefined' ? (isPinned ? 1 : 0) : null,
+      ann.id
+    );
+
+    logAudit({
+      actionType: 'ANNOUNCEMENT_UPDATED',
+      actorId: req.employee?.id || null,
+      actorName: req.employee?.display_name || 'Management',
+      relatedRecordId: String(ann.id),
+      source: req.authSource || 'website'
+    });
+
+    broadcast('announcements:updated', { action: 'updated', id: ann.id });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Delete announcement (Management+)
+router.delete('/announcements/:id', verifyBotOrToken, requireManagement, (req, res) => {
+  try {
+    const ann = db.prepare('SELECT * FROM announcements WHERE id = ?').get(req.params.id);
+    if (!ann) return res.status(404).json({ error: 'Announcement not found' });
+    db.prepare('DELETE FROM announcements WHERE id = ?').run(ann.id);
+
+    logAudit({
+      actionType: 'ANNOUNCEMENT_DELETED',
+      actorId: req.employee?.id || null,
+      actorName: req.employee?.display_name || 'Management',
+      relatedRecordId: String(ann.id),
+      previousValue: ann.title,
+      source: req.authSource || 'website'
+    });
+
+    broadcast('announcements:updated', { action: 'deleted', id: ann.id });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Retry Discord sync for an announcement
+router.post('/announcements/:id/retry', verifyBotOrToken, requireManagement, async (req, res) => {
+  try {
+    const ann = db.prepare('SELECT * FROM announcements WHERE id = ?').get(req.params.id);
+    if (!ann) return res.status(404).json({ error: 'Announcement not found' });
+
+    const syncResult = await enqueueAndDispatch('POST_ANNOUNCEMENT', {
+      id: ann.id,
+      title: ann.title,
+      content: ann.content,
+      divisionCode: ann.division_code || null,
+      authorName: req.employee?.display_name || 'Department Management'
+    }, { actorId: req.employee?.id, actorName: req.employee?.display_name || 'Management' });
+
+    res.json({ success: syncResult.ok, discordSync: syncResult });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==================== TOW & WORK LOGS ====================
+router.get('/worklogs', verifyBotOrToken, (req, res) => {
+  try {
+    if (!req.isBotRequest && !req.employee && !req.permissions?.isManagement) {
+      return res.status(403).json({ error: 'Employee authentication required.' });
+    }
+    const { employeeId, logType } = req.query;
+    let sql = `
+      SELECT w.*, e.display_name as employee_name, e.employee_id as emp_code, e.callsign
+      FROM tow_work_logs w
+      JOIN employees e ON w.employee_id = e.id
+      WHERE 1=1
+    `;
+    const params = [];
+    if (!req.isBotRequest && !req.permissions?.isManagement && req.employee) {
+      sql += ' AND w.employee_id = ?';
+      params.push(req.employee.id);
+    } else if (employeeId) {
+      sql += ' AND (e.id = ? OR e.employee_id = ? OR e.discord_id = ?)';
+      params.push(employeeId, employeeId, employeeId);
+    }
+    if (logType) {
+      sql += ' AND w.log_type = ?';
+      params.push(logType);
+    }
+    sql += ' ORDER BY w.created_at DESC LIMIT 150';
+    res.json(db.prepare(sql).all(...params));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/worklogs', verifyBotOrToken, (req, res) => {
+  try {
+    const emp = (req.isBotRequest && req.body?.discordId)
+      ? db.prepare('SELECT * FROM employees WHERE discord_id = ?').get(req.body.discordId)
+      : req.employee;
+    if (!emp) return res.status(403).json({ error: 'Active employee profile required to log work.' });
+
+    const { logType = 'Tow Log', vehicleUnit, location, clientOrPlate, summary, notes, status = 'Completed' } = req.body || {};
+    if (!location || !summary) return res.status(400).json({ error: 'location and summary are required.' });
+
+    const logId = generateId('WRK');
+    db.prepare(`
+      INSERT INTO tow_work_logs (log_id, employee_id, log_type, vehicle_unit, location, client_or_plate, summary, notes, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      logId,
+      emp.id,
+      sanitizeString(logType, 60),
+      sanitizeString(vehicleUnit || '', 60),
+      sanitizeString(location, 160),
+      sanitizeString(clientOrPlate || '', 80),
+      sanitizeString(summary, 1000),
+      sanitizeString(notes || '', 1000),
+      sanitizeString(status, 40)
+    );
+
+    logAudit({
+      actionType: 'WORK_LOG_CREATED',
+      actorId: emp.id,
+      actorDiscordId: emp.discord_id,
+      actorName: emp.display_name,
+      relatedRecordId: logId,
+      newValue: { logType, location },
+      source: req.authSource || 'website'
+    });
+
+    broadcast('worklogs:updated', { action: 'created', logId });
+    res.status(201).json({ success: true, logId });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ==================== DOCUMENTS ====================
 router.get('/documents', verifyToken, requireEmployee, (req, res) => {
   try {

@@ -59,6 +59,27 @@ Local URLs:
 - Backend and WebSocket: http://localhost:3001
 - Bot sync API: http://localhost:3002
 
+## How to Start and Use (Simple Steps)
+
+1. **Start everything:** Run `.\start.bat`
+2. **Open the website:** Go to http://localhost:5173
+3. **Start the bot:** The bot runs with start.bat too
+4. **Open a ticket in Discord:** Type `.panel ticket` in a Discord channel
+5. **Click a button:** Pick "General Support" or "Management"
+6. **Fill the form:** Type your Roblox name, Roblox ID, DOT badge, and your issue
+7. **A private channel opens:** Staff can see it and help you
+8. **Staff claim or close:** Buttons on the ticket card let staff claim or close it
+
+### Bot Text Commands
+
+- `.panel ticket` — Open the support ticket panel
+- `.welcome on` / `.welcome off` — Turn welcome messages on or off
+- `.leave` — Leave the voice channel
+
+### Slash Commands
+
+Use `/` in Discord for: ping, login, profile, hours, clockin, clockout, status, assignments, training, announcements, loa, complaint, roadwork, and more.
+
 ## Discord Configuration Checklist
 
 The administrator must supply real IDs from the target Discord servers; never
@@ -117,6 +138,9 @@ Set backend environment variables privately in the backend host:
 - `BOT_API_URL=http://127.0.0.1:3002` when backend and bot run on one host
 - `DATABASE_PATH`: an absolute path on persistent storage
 - `INTERNAL_API_KEY`: a strong random value, identical in backend and bot
+- `VAULT_ENCRYPTION_KEY`: 64-hex-char AES-256-GCM key for Director Vault encryption
+- `DIRECTOR_FIRST_PASSWORD`: strong one-time password for first Director setup
+- `BOT_SERVICE_KEY`: strong shared key for bot→backend vault service calls
 
 Set these Vercel project environment variables, then redeploy the frontend:
 
@@ -152,7 +176,39 @@ Back up the SQLite database regularly and keep copies on a separate device.
 Do not commit `.env` files or database files. The `.gitignore` already excludes
 them.
 
-## Tests
+## AI Ticket Triage
+
+The bot auto-triages support tickets opened through Discord using a configured
+AI endpoint. Features:
+
+- `AI_API_URL` — AI chat-completions endpoint (default `http://localhost:11434/v1/chat/completions`)
+- `AI_API_KEY` — API key for the AI endpoint (optional when running local models)
+- `AI_MODEL` — model name (default `lkd-ai`)
+- `TICKET_LOG_CHANNEL_ID` — channel where closed-ticket transcripts are posted
+- `MANAGEMENT_ALERTS_CHANNEL_ID` — channel for management-urgent ticket alerts
+- `AI_LOG_CHANNEL_ID` — channel for AI processing logs
+- `AI_KNOWLEDGE_CHANNEL_ID` — Discord channel synced into the `ai_knowledge` table
+
+Bot AI commands:
+
+- `.aiteach <topic> <content>` — add a knowledge entry (Management+)
+- `.aiteach list` — list knowledge entries
+- `.aiteach remove <id>` — remove a knowledge entry (Management+)
+- `.ai assist <ticket-channel>` — copilot summary for a ticket (Management/Supervisory/Executive)
+
+AI responses are server-side only; API keys never reach the browser.
+
+Backend AI knowledge routes:
+
+- `GET /api/ai/knowledge` — list knowledge entries
+- `POST /api/ai/knowledge` — create an entry (Management+)
+- `DELETE /api/ai/knowledge/:id` — delete an entry (Management only, audit logged)
+
+Tickets carry `category` and `priority` fields. Category is auto-detected by AI
+analysis; priority defaults to Normal and escalates to High/Urgent for
+management tickets with urgent keywords.
+
+Backend tests, bot tests, and frontend build:
 
 ```powershell
 npm test --prefix backend

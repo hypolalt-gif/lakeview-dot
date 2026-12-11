@@ -1433,6 +1433,283 @@ function runMigrations(db) {
     CREATE INDEX IF NOT EXISTS idx_oos_personnel_notes_employee ON oos_personnel_notes(employee_id);
     CREATE INDEX IF NOT EXISTS idx_oos_personnel_notes_author ON oos_personnel_notes(author_id);
   `);
+
+  // Phase 5: Ticket System Tables
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS tickets (
+      ticket_id TEXT PRIMARY KEY,
+      discord_id TEXT NOT NULL,
+      discord_username TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      type TEXT NOT NULL DEFAULT 'general',
+      priority TEXT NOT NULL DEFAULT 'Normal',
+      roblox_user TEXT,
+      roblox_id TEXT,
+      dot_badge TEXT,
+      issue_desc TEXT,
+      ai_summary TEXT,
+      status TEXT DEFAULT 'open',
+      claimed_by TEXT,
+      channel_id TEXT,
+      message_id TEXT,
+      guild_id TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      closed_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status);
+    CREATE INDEX IF NOT EXISTS idx_tickets_discord_id ON tickets(discord_id);
+    CREATE INDEX IF NOT EXISTS idx_tickets_claimed_by ON tickets(claimed_by);
+    CREATE INDEX IF NOT EXISTS idx_tickets_type ON tickets(type);
+  `);
+
+  // Phase 6: Advanced Ticketing, Voice/TTS, Automation, Bot Control, Tow/Work Logs, Public CMS & Granular Permissions
+  addColumnIfMissing(db, 'tickets', 'priority', "TEXT DEFAULT 'Normal'");
+  addColumnIfMissing(db, 'tickets', 'ai_summary', 'TEXT');
+  addColumnIfMissing(db, 'tickets', 'category', 'TEXT');
+  addColumnIfMissing(db, 'tickets', 'triage_reason', 'TEXT');
+  addColumnIfMissing(db, 'tickets', 'triage_indicators', "TEXT DEFAULT '[]'");
+  addColumnIfMissing(db, 'tickets', 'triage_classified_at', 'TEXT');
+  addColumnIfMissing(db, 'tickets', 'triage_human_modified', 'INTEGER DEFAULT 0');
+  addColumnIfMissing(db, 'tickets', 'escalated', 'INTEGER DEFAULT 0');
+  addColumnIfMissing(db, 'tickets', 'reopened_count', 'INTEGER DEFAULT 0');
+  addColumnIfMissing(db, 'tickets', 'first_response_at', 'TEXT');
+  addColumnIfMissing(db, 'tickets', 'closed_by', 'TEXT');
+  addColumnIfMissing(db, 'tickets', 'close_reason', 'TEXT');
+  addColumnIfMissing(db, 'tickets', 'assigned_staff_json', "TEXT DEFAULT '[]'");
+  addColumnIfMissing(db, 'tickets', 'last_activity_at', 'TEXT');
+  addColumnIfMissing(db, 'tickets', 'stale_notified_at', 'TEXT');
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ticket_categories (
+      code TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT,
+      button_id TEXT NOT NULL,
+      embed_color TEXT DEFAULT '#1e3a5f',
+      default_priority TEXT DEFAULT 'Normal',
+      assigned_roles_json TEXT DEFAULT '[]',
+      category_channel_id TEXT,
+      form_fields_json TEXT DEFAULT '[]',
+      restricted_to_oos INTEGER DEFAULT 0,
+      is_active INTEGER DEFAULT 1,
+      sort_order INTEGER DEFAULT 0,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS ticket_notes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      note_id TEXT UNIQUE NOT NULL,
+      ticket_id TEXT NOT NULL REFERENCES tickets(ticket_id),
+      author_discord_id TEXT,
+      author_name TEXT NOT NULL,
+      content TEXT NOT NULL,
+      is_internal INTEGER DEFAULT 1,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_ticket_notes_ticket ON ticket_notes(ticket_id);
+
+    CREATE TABLE IF NOT EXISTS ticket_transcripts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      transcript_id TEXT UNIQUE NOT NULL,
+      ticket_id TEXT NOT NULL REFERENCES tickets(ticket_id),
+      generated_by TEXT,
+      format TEXT DEFAULT 'html',
+      text_content TEXT NOT NULL,
+      html_content TEXT NOT NULL,
+      message_count INTEGER DEFAULT 0,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_ticket_transcripts_ticket ON ticket_transcripts(ticket_id);
+
+    CREATE TABLE IF NOT EXISTS voice_announcements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      announcement_id TEXT UNIQUE NOT NULL,
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      category TEXT DEFAULT 'department',
+      priority TEXT DEFAULT 'normal',
+      voice_channel_id TEXT,
+      guild_id TEXT,
+      voice_name TEXT,
+      speech_rate INTEGER DEFAULT 0,
+      volume INTEGER DEFAULT 100,
+      schedule_cron TEXT,
+      scheduled_for TEXT,
+      status TEXT DEFAULT 'pending',
+      enabled INTEGER DEFAULT 1,
+      created_by TEXT,
+      last_spoken_at TEXT,
+      error_message TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS voice_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      log_id TEXT UNIQUE NOT NULL,
+      guild_id TEXT,
+      channel_id TEXT,
+      channel_name TEXT,
+      text_spoken TEXT NOT NULL,
+      provider TEXT,
+      priority TEXT DEFAULT 'normal',
+      requested_by TEXT,
+      status TEXT DEFAULT 'completed',
+      error_message TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS automation_jobs (
+      job_key TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL,
+      description TEXT,
+      enabled INTEGER DEFAULT 1,
+      interval_minutes INTEGER DEFAULT 15,
+      destination_channel_id TEXT,
+      config_json TEXT DEFAULT '{}',
+      last_run_at TEXT,
+      last_status TEXT DEFAULT 'idle',
+      last_error TEXT,
+      next_run_at TEXT,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS automation_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      run_id TEXT UNIQUE NOT NULL,
+      job_key TEXT NOT NULL REFERENCES automation_jobs(job_key),
+      status TEXT NOT NULL,
+      summary TEXT,
+      error_message TEXT,
+      started_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      finished_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS bot_heartbeat (
+      bot_id TEXT PRIMARY KEY,
+      bot_tag TEXT,
+      status TEXT DEFAULT 'offline',
+      uptime_seconds INTEGER DEFAULT 0,
+      guild_count INTEGER DEFAULT 0,
+      guilds_json TEXT DEFAULT '[]',
+      commands_count INTEGER DEFAULT 0,
+      registration_mode TEXT,
+      voice_state_json TEXT DEFAULT '{}',
+      last_heartbeat_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS bot_command_configs (
+      command_name TEXT PRIMARY KEY,
+      category TEXT NOT NULL,
+      description TEXT,
+      invocation_types TEXT DEFAULT '["slash"]',
+      min_role TEXT DEFAULT 'everyone',
+      enabled INTEGER DEFAULT 1,
+      registered INTEGER DEFAULT 1,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS bot_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      log_id TEXT UNIQUE NOT NULL,
+      category TEXT NOT NULL,
+      level TEXT DEFAULT 'info',
+      actor_discord_id TEXT,
+      guild_id TEXT,
+      message TEXT NOT NULL,
+      metadata_json TEXT DEFAULT '{}',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_bot_logs_cat ON bot_logs(category, created_at);
+
+    CREATE TABLE IF NOT EXISTS tow_work_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      log_id TEXT UNIQUE NOT NULL,
+      employee_id INTEGER NOT NULL REFERENCES employees(id),
+      log_type TEXT NOT NULL DEFAULT 'Tow Log',
+      vehicle_unit TEXT,
+      location TEXT NOT NULL,
+      client_or_plate TEXT,
+      summary TEXT NOT NULL,
+      notes TEXT,
+      status TEXT DEFAULT 'Completed',
+      logged_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_tow_work_logs_emp ON tow_work_logs(employee_id);
+
+    CREATE TABLE IF NOT EXISTS leadership_cards (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      card_id TEXT UNIQUE NOT NULL,
+      name TEXT NOT NULL,
+      position TEXT NOT NULL,
+      division_code TEXT,
+      tier TEXT DEFAULT 'Executive',
+      discord_handle TEXT,
+      avatar_url TEXT,
+      bio TEXT,
+      sort_order INTEGER DEFAULT 0,
+      is_published INTEGER DEFAULT 1,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS faq_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      faq_id TEXT UNIQUE NOT NULL,
+      question TEXT NOT NULL,
+      answer TEXT NOT NULL,
+      category TEXT DEFAULT 'General',
+      sort_order INTEGER DEFAULT 0,
+      is_published INTEGER DEFAULT 1,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS public_resources (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      resource_id TEXT UNIQUE NOT NULL,
+      title TEXT NOT NULL,
+      category TEXT DEFAULT 'Handbook',
+      description TEXT,
+      content TEXT,
+      external_url TEXT,
+      is_published INTEGER DEFAULT 1,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS permission_definitions (
+      perm_key TEXT PRIMARY KEY,
+      category TEXT NOT NULL,
+      description TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS role_permission_grants (
+      role_name TEXT NOT NULL,
+      perm_key TEXT NOT NULL REFERENCES permission_definitions(perm_key),
+      granted INTEGER DEFAULT 1,
+      PRIMARY KEY (role_name, perm_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS user_permission_grants (
+      employee_id INTEGER NOT NULL REFERENCES employees(id),
+      perm_key TEXT NOT NULL REFERENCES permission_definitions(perm_key),
+      granted INTEGER DEFAULT 1,
+      PRIMARY KEY (employee_id, perm_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS ai_knowledge (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      knowledge_text TEXT NOT NULL,
+      added_by TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+
+  // AI knowledge: ensure table exists on pre-existing databases
+  addColumnIfMissing(db, 'ai_knowledge', 'knowledge_text', 'TEXT NOT NULL');
+  addColumnIfMissing(db, 'ai_knowledge', 'added_by', 'TEXT');
+  addColumnIfMissing(db, 'ai_knowledge', 'created_at', 'TEXT DEFAULT CURRENT_TIMESTAMP');
+
+  db.prepare(`INSERT OR IGNORE INTO migrations (name) VALUES (?)`).run('006_voice_tickets_automation_cms_perms');
 }
 
 module.exports = { runMigrations };

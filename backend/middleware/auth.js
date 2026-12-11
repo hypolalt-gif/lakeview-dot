@@ -1,7 +1,36 @@
 const jwt = require('jsonwebtoken');
 const db = require('../database');
 const { computeOOSPermissions } = require('../utils/oosPermissions');
-const { isConfiguredInternalApiKey, internalApiKeyMatches } = require('../utils/internalApiKey');
+const { isConfiguredInternalApiKey, matchesAnyBotSecret } = require('../utils/internalApiKey');
+
+function getValidInternalSecrets() {
+  return [
+    process.env.INTERNAL_API_KEY,
+    process.env.INTERNAL_API_KEY_PREVIOUS,
+    process.env.BOT_API_SECRET,
+    process.env.BOT_API_SECRET_PREVIOUS
+  ].filter(Boolean);
+}
+
+function getValidBotBearerSecrets() {
+  return [
+    process.env.BOT_API_SECRET,
+    process.env.BOT_API_SECRET_PREVIOUS
+  ].filter(Boolean);
+}
+
+function logFailedBotAuth(req, reason) {
+  try {
+    const { logAudit } = require('../utils/audit');
+    logAudit({
+      actionType: 'AUTH_FAILED',
+      actorName: 'Unauthenticated Caller',
+      reason,
+      source: 'api',
+      details: { path: req.originalUrl, method: req.method, ip: req.ip }
+    });
+  } catch {}
+}
 
 const INTERNAL_KEY = process.env.INTERNAL_API_KEY;
 const DIVISION_CODES = ['HOD', 'FTO', 'OOS', 'COD', 'DCC', 'CCD'];
@@ -135,7 +164,13 @@ function optionalAuth(req, res, next) {
 
 function verifyBotOrToken(req, res, next) {
   const internalKey = req.headers['x-internal-key'];
-  if (internalApiKeyMatches(internalKey, INTERNAL_KEY)) {
+  const authHeader = req.headers.authorization;
+  const bearerToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+
+  const isBotKeyValid = Boolean(internalKey && matchesAnyBotSecret(internalKey, getValidInternalSecrets()));
+  const isBotBearerValid = Boolean(bearerToken && matchesAnyBotSecret(bearerToken, getValidBotBearerSecrets()));
+
+  if (isBotKeyValid || isBotBearerValid) {
     const actorDiscordId = req.headers['x-actor-discord-id'] || req.body?.actorDiscordId || req.body?.discordId;
     const actor = actorDiscordId ? loadActorByDiscordId(actorDiscordId) : null;
     req.isBotRequest = true;
@@ -146,14 +181,25 @@ function verifyBotOrToken(req, res, next) {
     req.authSource = 'discord';
     return next();
   }
+
+  if (internalKey) {
+    logFailedBotAuth(req, 'Invalid internal API key');
+    return res.status(401).json({ error: 'Invalid internal API key' });
+  }
+
   return verifyToken(req, res, next);
 }
 
 function requireInternalKey(req, res, next) {
-  if (!isConfiguredInternalApiKey(INTERNAL_KEY)) {
+  const secrets = getValidInternalSecrets();
+  if (!secrets.some(isConfiguredInternalApiKey)) {
     return res.status(503).json({ error: 'Internal API authentication is not configured.' });
   }
-  if (!internalApiKeyMatches(req.headers['x-internal-key'], INTERNAL_KEY)) {
+  const internalKey = req.headers['x-internal-key'];
+  const authHeader = req.headers.authorization;
+  const bearerToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  if (!matchesAnyBotSecret(internalKey, secrets) && !matchesAnyBotSecret(bearerToken, getValidBotBearerSecrets())) {
+    logFailedBotAuth(req, 'Internal service authentication failed');
     return res.status(401).json({ error: 'Internal service authentication required.' });
   }
   req.isBotRequest = true;

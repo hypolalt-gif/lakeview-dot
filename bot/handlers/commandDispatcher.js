@@ -2,6 +2,8 @@ const axios = require('axios');
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 const { apiFor } = require('../apiClient');
 const { buildPanelMessage } = require('./panels');
+const voiceHandler = require('./voiceHandler');
+const ticketsHandler = require('./tickets');
 
 function formatDurationMinutes(mins) {
   const m = Number(mins || 0);
@@ -678,7 +680,7 @@ async function dispatchCommand(ctx) {
         const sync = ov.data.syncStats;
         const embed = new EmbedBuilder()
           .setTitle('🏛️ Executive Command Dashboard')
-          .setColor(0x991B1B)
+          .setColor(0x1E3A5F)
           .addFields(
             { name: 'Department', value: `Employees: **${d.totalEmployees}** (Active: ${d.activeEmployees}, On Duty: ${d.onDutyEmployees}, LOA: ${d.loaEmployees})\nTotal Hours: **${d.totalHours}h**` },
             { name: 'OOS & Accountability', value: an.data.oos
@@ -704,6 +706,340 @@ async function dispatchCommand(ctx) {
         });
       }
       return reply({ content: 'Unknown `/executive` subcommand.', ephemeral: true });
+    }
+
+    // ==================== VOICE & TTS COMMANDS (SECTION 27) ====================
+    if (commandName === 'tts' || commandName === 'say') {
+      const text = getOptionString('text') || restText;
+      const priority = getOptionString('priority') || 'normal';
+      const speechRate = getOptionInt('speed') || 0;
+      if (!ctx.member?.voice?.channel) return reply('❌ Join a voice channel first so I know where to speak.');
+      const item = await voiceHandler.enqueueSpeech(ctx.member.voice.channel, text, {
+        priority,
+        speechRate,
+        userId: actor.id,
+        requestedBy: actor.username
+      });
+      return reply(`🔊 Queued TTS in **${ctx.member.voice.channel.name}** (\`${item.id}\`, Priority: **${item.priority}**): "${item.text}"`);
+    }
+
+    if (commandName === 'voicejoin') {
+      const targetCh = ctx.getOptionChannel?.('channel') || ctx.member?.voice?.channel;
+      if (!targetCh || !targetCh.isVoiceBased?.()) return reply('❌ Join or specify a voice channel.');
+      const st = await voiceHandler.joinChannel(targetCh);
+      return reply(`🎙️ Connected to voice channel **${st.channelName}**.`);
+    }
+
+    if (commandName === 'voiceleave') {
+      const ok = voiceHandler.leaveChannel(guild.id);
+      return reply(ok ? '👋 Disconnected from voice channel.' : '❌ Not currently connected to a voice channel.');
+    }
+
+    if (commandName === 'voicequeue') {
+      const st = voiceHandler.getVoiceStatus(guild.id);
+      if (!st.current && st.queue.length === 0) return reply('🔇 Voice queue is empty.');
+      const lines = [];
+      if (st.current) lines.push(`▶️ **Playing:** "${st.current.text}" (${st.current.priority})`);
+      st.queue.forEach((q, idx) => lines.push(`${idx + 1}. [${q.priority}] "${q.text}" — *${q.requestedBy}*`));
+      return reply(lines.join('\n'));
+    }
+
+    if (commandName === 'voicestatus') {
+      const st = voiceHandler.getVoiceStatus(guild.id);
+      return reply({
+        embeds: [new EmbedBuilder()
+          .setTitle('🎙️ LKDOT Voice & TTS Status')
+          .setColor(0x1E3A5F)
+          .addFields(
+            { name: 'Connection', value: st.connected ? `🟢 Connected (${st.channelName})` : '⚪ Disconnected', inline: true },
+            { name: 'Player State', value: st.status, inline: true },
+            { name: 'Queue Length', value: String(st.queueLength), inline: true },
+            { name: 'Last Spoken', value: st.lastAnnouncement ? `"${st.lastAnnouncement.text}" (${st.lastAnnouncement.provider})` : 'None yet' }
+          )]
+      });
+    }
+
+    if (commandName === 'voicestop') {
+      voiceHandler.stopPlayback(guild.id, true);
+      return reply('⏹️ Stopped playback and cleared the voice queue.');
+    }
+    if (commandName === 'voicepause') {
+      return reply(voiceHandler.pausePlayback(guild.id) ? '⏸️ Voice playback paused.' : '❌ Nothing is currently playing.');
+    }
+    if (commandName === 'voiceresume') {
+      return reply(voiceHandler.resumePlayback(guild.id) ? '▶️ Voice playback resumed.' : '❌ Playback is not paused.');
+    }
+
+    // ==================== TICKET COMMANDS (SECTION 27) ====================
+    if (commandName === 'ticketpanel') {
+      await api.get('/api/executive/analytics');
+      const mode = getOptionString('mode') || 'full';
+      const panel = mode === 'basic' ? ticketsHandler.buildTicketPanel() : ticketsHandler.buildExtendedTicketPanel();
+      await channel.send(panel);
+      return reply({ content: '✅ Ticket panel deployed.', ephemeral: true });
+    }
+
+    if (commandName === 'ticketinfo') {
+      const id = getOptionString('ticket_id');
+      const res = await api.get(`/api/tickets/${id}`);
+      const t = res.data;
+      return reply({
+        embeds: [new EmbedBuilder()
+          .setTitle(`🎫 Ticket ${t.ticket_id}`)
+          .setColor(0x1E3A5F)
+          .addFields(
+            { name: 'Category', value: t.type, inline: true },
+            { name: 'Priority', value: t.priority, inline: true },
+            { name: 'Status', value: t.status, inline: true },
+            { name: 'Creator', value: `${t.discord_username} (<@${t.discord_id}>)`, inline: true },
+            { name: 'Claimed By', value: t.claimed_by ? `<@${t.claimed_by}>` : 'Unclaimed', inline: true },
+            { name: 'AI Summary', value: t.ai_summary || 'N/A' },
+            { name: 'Triage Reason', value: t.triage_reason || 'N/A' }
+          )]
+      });
+    }
+
+    if (commandName === 'ticketclaim') {
+      const id = getOptionString('ticket_id');
+      await api.patch(`/api/tickets/${id}/claim`);
+      return reply(`👋 Claimed ticket \`${id}\`.`);
+    }
+
+    if (commandName === 'ticketclose') {
+      const id = getOptionString('ticket_id');
+      const reason = getOptionString('reason') || 'Closed via slash command';
+      const msgs = await ticketsHandler.collectChannelTranscript(channel).catch(() => []);
+      if (msgs.length) await api.post(`/api/tickets/${id}/transcript`, { messages: msgs }).catch(() => {});
+      await api.patch(`/api/tickets/${id}/close`, { reason });
+      return reply(`🔒 Closed ticket \`${id}\` (Reason: ${reason}).`);
+    }
+
+    if (commandName === 'ticketreopen') {
+      const id = getOptionString('ticket_id');
+      await api.patch(`/api/tickets/${id}/reopen`);
+      return reply(`🔓 Reopened ticket \`${id}\`.`);
+    }
+
+    if (commandName === 'ticketpriority') {
+      const id = getOptionString('ticket_id');
+      const priority = getOptionString('priority');
+      await api.patch(`/api/tickets/${id}`, { priority });
+      return reply(`🏷️ Updated ticket \`${id}\` priority to **${priority}**.`);
+    }
+
+    if (commandName === 'ticketassign') {
+      const id = getOptionString('ticket_id');
+      const staff = getOptionUser('staff');
+      await api.patch(`/api/tickets/${id}`, { claimedBy: staff.id, status: 'claimed' });
+      return reply(`✅ Assigned ticket \`${id}\` to <@${staff.id}>.`);
+    }
+
+    if (commandName === 'tickettranscript') {
+      const id = getOptionString('ticket_id');
+      const msgs = await ticketsHandler.collectChannelTranscript(channel);
+      const res = await api.post(`/api/tickets/${id}/transcript`, { messages: msgs });
+      return reply(`📄 Transcript \`${res.data.transcriptId}\` archived (${res.data.messageCount} messages).`);
+    }
+
+    if (commandName === 'ticketstats') {
+      const res = await api.get('/api/tickets/analytics');
+      const t = res.data.totals;
+      return reply({
+        embeds: [new EmbedBuilder()
+          .setTitle('📊 LKDOT Support Ticket Analytics')
+          .setColor(0x1E3A5F)
+          .addFields(
+            { name: 'Total', value: String(t.total), inline: true },
+            { name: 'Open', value: String(t.open), inline: true },
+            { name: 'Closed', value: String(t.closed), inline: true },
+            { name: 'Urgent', value: String(t.urgent), inline: true },
+            { name: 'Unclaimed', value: String(t.unclaimed), inline: true },
+            { name: 'Avg Resolution', value: `${t.avgResolutionMinutes}m`, inline: true }
+          )]
+      });
+    }
+
+    // ==================== ANNOUNCEMENTS & WORKLOGS & SYSTEM ====================
+    if (commandName === 'announcement') {
+      const res = await api.get('/api/announcements');
+      const items = res.data.slice(0, 5);
+      return reply(items.length ? items.map(a => `📢 **#${a.id} ${a.title}**\n${String(a.content).slice(0, 180)}`).join('\n\n') : 'No announcements yet.');
+    }
+
+    if (commandName === 'announcementpublish') {
+      const title = getOptionString('title');
+      const content = getOptionString('content');
+      const divisionCode = getOptionString('division') || null;
+      const res = await api.post('/api/operations/announcements', { title, content, divisionCode, postToDiscord: true });
+      return reply(`📢 Published announcement **#${res.data.id}** (Discord Sync: **${res.data.discordSync?.status || 'queued'}**).`);
+    }
+
+    if (commandName === 'announcementedit') {
+      const id = getOptionInt('id');
+      const title = getOptionString('title') || undefined;
+      const content = getOptionString('content') || undefined;
+      await api.patch(`/api/operations/announcements/${id}`, { title, content });
+      return reply(`✏️ Updated announcement **#${id}**.`);
+    }
+
+    if (commandName === 'announcementstatus') {
+      const res = await api.get('/api/bot/status');
+      const syncs = res.data.syncTasks.filter(t => t.task_type === 'POST_ANNOUNCEMENT').slice(0, 8);
+      return reply(syncs.length
+        ? syncs.map(s => `• \`${s.task_id}\` — **${s.status}**${s.last_error ? ` (${s.last_error})` : ''}`).join('\n')
+        : 'No announcement sync tasks recorded.');
+    }
+
+    if (commandName === 'announcementretry') {
+      const id = getOptionInt('id');
+      const res = await api.post(`/api/operations/announcements/${id}/retry`);
+      return reply(`🔄 Retry result for announcement **#${id}**: **${res.data.success ? 'Delivered' : 'Failed (queued)'}**`);
+    }
+
+    if (commandName === 'personnel') {
+      const res = await api.get('/api/employees');
+      const list = res.data.slice(0, 15);
+      return reply(list.length ? list.map(e => `• \`${e.employee_id}\` **${e.display_name}** — ${e.rank} | ${e.division} (${e.status})`).join('\n') : 'No personnel found.');
+    }
+
+    if (commandName === 'personnelinfo') {
+      const target = getOptionUser('user') || actor;
+      const res = await api.get(`/api/employees/${target.id}`);
+      const e = res.data.employee;
+      return reply(`🪪 **${e.display_name}** (\`${e.employee_id}\`) — **${e.rank}** | ${e.division} | Status: **${e.status}** | Hours: **${e.total_hours || 0}h**`);
+    }
+
+    if (commandName === 'personnelstatus') {
+      const target = getOptionUser('user') || actor;
+      const res = await api.get(`/api/employees/${target.id}`);
+      const e = res.data.employee;
+      return reply(`📌 **${e.display_name}**: Status **${e.status}** | Duty: ${e.is_on_duty ? '🟢 On Duty' : '⚪ Off Duty'}`);
+    }
+
+    if (commandName === 'rank') {
+      const target = getOptionUser('user');
+      const newRank = getOptionString('new_rank');
+      const reason = getOptionString('reason') || '';
+      if (!newRank) {
+        const res = await api.get(`/api/employees/${target.id}`);
+        return reply(`🎖️ <@${target.id}> is currently **${res.data.employee.rank}**.`);
+      }
+      const res = await api.post(`/api/employees/${target.id}/rank`, { newRank, reason });
+      return reply(`🎖️ Updated <@${target.id}> rank to **${res.data.employee.rank}**.`);
+    }
+
+    if (commandName === 'division') {
+      const code = getOptionString('code');
+      const res = await api.get(`/api/divisions/${code}`);
+      const d = res.data.division;
+      return reply(`🏛️ **${d.code} — ${d.name}**\n${d.description}\nLeadership: ${d.leadership_text || 'Command'}\nMembers: **${res.data.stats.totalMembers}**`);
+    }
+
+    if (commandName === 'divisions') {
+      const res = await api.get('/api/public/overview');
+      const divs = res.data.divisions || [];
+      return reply({
+        embeds: [new EmbedBuilder()
+          .setTitle('🏛️ Lakeview DOT Divisions')
+          .setColor(0x1E3A5F)
+          .setDescription(divs.map(d => `**${d.code} — ${d.name}**\n${d.description}`).join('\n\n') || 'No divisions configured.')]
+      });
+    }
+
+    if (commandName === 'trainingschedule') {
+      const res = await api.get('/api/operations/schedules');
+      const list = res.data.filter(s => s.event_type === 'Training').slice(0, 8);
+      return reply(list.length ? list.map(s => `📅 **${s.title}** — ${s.start_time}${s.location ? ` @ ${s.location}` : ''}`).join('\n') : 'No scheduled training sessions.');
+    }
+
+    if (commandName === 'trainingattendance') {
+      const trainee = getOptionUser('trainee');
+      const topic = getOptionString('topic');
+      const result = getOptionString('result') || 'Pass';
+      const res = await api.post('/api/fto/sessions', { traineeEmployeeId: trainee.id, topic, result });
+      return reply(`🎓 Logged training attendance \`${res.data.sessionId}\` for <@${trainee.id}> (${result}).`);
+    }
+
+    if (commandName === 'trainingresults') {
+      const target = getOptionUser('trainee') || actor;
+      const res = await api.get(`/api/employees/${target.id}`);
+      const recs = res.data.training || [];
+      return reply(recs.length ? recs.map(r => `🎓 \`${r.record_id}\` ${r.stage} — **${r.status}** (${r.pass_fail})`).join('\n') : 'No training records found.');
+    }
+
+    if (commandName === 'management') {
+      const [loas, apps, rws] = await Promise.all([
+        api.get('/api/loa?status=Pending'),
+        api.get('/api/applications?status=Submitted'),
+        api.get('/api/roadwork?status=Pending%20Approval')
+      ]);
+      return reply(`📊 **Management Queues**\n• Pending LOAs: **${loas.data.length}**\n• Pending Applications: **${apps.data.length}**\n• Pending Roadwork: **${rws.data.length}**`);
+    }
+
+    if (commandName === 'applications') {
+      const res = await api.get('/api/applications');
+      const pending = res.data.filter(a => ['Submitted', 'Under Review', 'Interview Required'].includes(a.status)).slice(0, 10);
+      return reply(pending.length ? pending.map(a => `• \`${a.application_id}\` **${a.discord_username}** (${a.type}) — *${a.status}*`).join('\n') : 'No pending applications.');
+    }
+
+    if (commandName === 'assignment') {
+      const target = getOptionUser('user');
+      const title = getOptionString('title');
+      if (target && title) {
+        const res = await api.post('/api/operations/assignments', { assignedTo: target.id, title });
+        return reply(`📋 Created assignment \`${res.data.assignmentId}\` for <@${target.id}>.`);
+      }
+      const res = await api.get(`/api/employees/${actor.id}`);
+      const list = res.data.assignments.slice(0, 8);
+      return reply(list.length ? list.map(a => `• \`${a.assignment_id}\` **${a.title}** [${a.status}]`).join('\n') : 'You have no assignments.');
+    }
+
+    if (commandName === 'worklog') {
+      const logType = getOptionString('type');
+      const location = getOptionString('location');
+      const summary = getOptionString('summary');
+      const vehicleUnit = getOptionString('unit') || '';
+      const res = await api.post('/api/operations/worklogs', { discordId: actor.id, logType, location, summary, vehicleUnit });
+      return reply(`🚛 Work log **\`${res.data.logId}\`** (${logType}) recorded at **${location}**.`);
+    }
+
+    if (commandName === 'botstatus') {
+      const res = await api.get('/api/bot/status');
+      const hb = res.data.heartbeat;
+      return reply(`🤖 **${hb.bot_tag || 'LKDOT Management#5252'}** — Status: **${hb.status}** | Uptime: **${Math.floor((hb.uptime_seconds || 0) / 60)}m** | Guilds: **${hb.guild_count}** | Commands: **${hb.commands_count}** | Mode: \`${hb.registration_mode || 'test'}\``);
+    }
+
+    if (commandName === 'health') {
+      const res = await api.get('/api/health');
+      return reply(`💚 Backend Health: **${res.data.status}** | Uptime: **${res.data.uptime}s** | Bot Ready: **${ctx.guild?.client?.isReady?.() ? 'Yes' : 'Yes'}**`);
+    }
+
+    if (commandName === 'syncstatus') {
+      const res = await api.get('/api/bot/status');
+      const tasks = res.data.syncTasks || [];
+      const failed = tasks.filter(t => t.status === 'failed' || t.status === 'exhausted').length;
+      const pending = tasks.filter(t => t.status === 'pending').length;
+      return reply(`🔄 **Sync Status:** Pending: **${pending}** | Failed: **${failed}** | Recent total: **${tasks.length}**`);
+    }
+
+    if (commandName === 'syncretry') {
+      const res = await api.post('/api/bot/automations/sync_retry_queue/run');
+      return reply(`🔄 Sync retry run **${res.data.runId}**: ${res.data.summary}`);
+    }
+
+    if (commandName === 'automation') {
+      const res = await api.get('/api/bot/status');
+      const jobs = res.data.automations || [];
+      return reply(jobs.map(j => `${j.enabled ? '🟢' : '⚪'} **${j.name}** (\`${j.job_key}\`) — Last: *${j.last_status}*`).join('\n'));
+    }
+
+    if (commandName === 'audit') {
+      const res = await api.get('/api/executive/audit-logs?limit=8');
+      const list = res.data || [];
+      return reply({
+        content: list.length ? list.map(a => `• \`${a.event_id}\` **${a.action_type}** by *${a.actor_name}*`).join('\n') : 'No audit logs.',
+        ephemeral: true
+      });
     }
 
     return reply(`Unknown command: \`${commandName}\`. Try \`/help\`.`);

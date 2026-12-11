@@ -6,7 +6,8 @@ const {
   StringSelectMenuBuilder,
   ModalBuilder,
   TextInputBuilder,
-  TextInputStyle
+  TextInputStyle,
+  MessageFlags
 } = require('discord.js');
 const { apiFor } = require('../apiClient');
 
@@ -196,7 +197,7 @@ async function handlePanelButton(interaction, action) {
   }
 
   // Immediate ephemeral responses for panel action buttons
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   try {
     if (action === 'clock_in') {
@@ -298,7 +299,7 @@ async function handleModalSubmit(interaction) {
 
   const kind = parts[1];
   const api = apiFor(interaction.user.id);
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   try {
     if (kind === 'loa') {

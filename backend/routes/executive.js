@@ -678,4 +678,123 @@ router.get('/cms/content/:key/versions', verifyBotOrToken, requireExecutive, (re
   }
 });
 
+// ==================== LEADERSHIP DIRECTORY CMS ====================
+router.get('/cms/leadership', verifyBotOrToken, requireExecutive, (req, res) => {
+  res.json(db.prepare('SELECT * FROM leadership_cards ORDER BY sort_order ASC, id ASC').all());
+});
+
+router.post('/cms/leadership', verifyToken, requireExecutive, (req, res) => {
+  try {
+    const { name, position, divisionCode = 'HOD', tier = 'Executive', discordHandle, avatarUrl, bio, sortOrder = 10, isPublished = true } = req.body || {};
+    if (!name || !position) return res.status(400).json({ error: 'name and position are required.' });
+    const cardId = `LDR-${Date.now().toString(36).toUpperCase()}`;
+    db.prepare(`
+      INSERT INTO leadership_cards (card_id, name, position, division_code, tier, discord_handle, avatar_url, bio, sort_order, is_published)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(cardId, sanitizeString(name, 80), sanitizeString(position, 80), divisionCode, tier, sanitizeString(discordHandle || '', 80), sanitizeString(avatarUrl || '', 300), sanitizeString(bio || '', 1000), Number(sortOrder) || 0, isPublished ? 1 : 0);
+
+    logAudit({ actionType: 'CMS_LEADERSHIP_CREATED', actorId: req.employee?.id, actorName: req.employee?.display_name || 'Executive', relatedRecordId: cardId, source: 'website' });
+    res.status(201).json({ success: true, cardId });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put('/cms/leadership/:cardId', verifyToken, requireExecutive, (req, res) => {
+  try {
+    const { name, position, divisionCode, tier, discordHandle, avatarUrl, bio, sortOrder, isPublished } = req.body || {};
+    db.prepare(`
+      UPDATE leadership_cards SET
+        name = COALESCE(?, name), position = COALESCE(?, position), division_code = COALESCE(?, division_code),
+        tier = COALESCE(?, tier), discord_handle = COALESCE(?, discord_handle), avatar_url = COALESCE(?, avatar_url),
+        bio = COALESCE(?, bio), sort_order = COALESCE(?, sort_order), is_published = COALESCE(?, is_published),
+        updated_at = CURRENT_TIMESTAMP
+      WHERE card_id = ?
+    `).run(name ?? null, position ?? null, divisionCode ?? null, tier ?? null, discordHandle ?? null, avatarUrl ?? null, bio ?? null, sortOrder !== undefined ? Number(sortOrder) : null, isPublished !== undefined ? (isPublished ? 1 : 0) : null, req.params.cardId);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/cms/leadership/:cardId', verifyToken, requireExecutive, (req, res) => {
+  db.prepare('DELETE FROM leadership_cards WHERE card_id = ?').run(req.params.cardId);
+  res.json({ success: true });
+});
+
+// ==================== FAQ & PUBLIC RESOURCES CMS ====================
+router.get('/cms/faqs', verifyBotOrToken, requireExecutive, (req, res) => {
+  res.json(db.prepare('SELECT * FROM faq_items ORDER BY sort_order ASC, id ASC').all());
+});
+
+router.post('/cms/faqs', verifyToken, requireExecutive, (req, res) => {
+  const { question, answer, category = 'General', sortOrder = 10, isPublished = true } = req.body || {};
+  if (!question || !answer) return res.status(400).json({ error: 'question and answer required' });
+  const faqId = `FAQ-${Date.now().toString(36).toUpperCase()}`;
+  db.prepare(`INSERT INTO faq_items (faq_id, question, answer, category, sort_order, is_published) VALUES (?, ?, ?, ?, ?, ?)`)
+    .run(faqId, sanitizeString(question, 300), sanitizeString(answer, 2000), category, Number(sortOrder) || 0, isPublished ? 1 : 0);
+  res.status(201).json({ success: true, faqId });
+});
+
+router.delete('/cms/faqs/:faqId', verifyToken, requireExecutive, (req, res) => {
+  db.prepare('DELETE FROM faq_items WHERE faq_id = ?').run(req.params.faqId);
+  res.json({ success: true });
+});
+
+router.get('/cms/resources', verifyBotOrToken, requireExecutive, (req, res) => {
+  res.json(db.prepare('SELECT * FROM public_resources ORDER BY id ASC').all());
+});
+
+router.post('/cms/resources', verifyToken, requireExecutive, (req, res) => {
+  const { title, category = 'Handbook', description, content, externalUrl, isPublished = true } = req.body || {};
+  if (!title) return res.status(400).json({ error: 'title required' });
+  const resourceId = `RES-${Date.now().toString(36).toUpperCase()}`;
+  db.prepare(`INSERT INTO public_resources (resource_id, title, category, description, content, external_url, is_published) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    .run(resourceId, sanitizeString(title, 180), category, sanitizeString(description || '', 500), sanitizeString(content || '', 10000), sanitizeString(externalUrl || '', 500), isPublished ? 1 : 0);
+  res.status(201).json({ success: true, resourceId });
+});
+
+router.delete('/cms/resources/:resourceId', verifyToken, requireExecutive, (req, res) => {
+  db.prepare('DELETE FROM public_resources WHERE resource_id = ?').run(req.params.resourceId);
+  res.json({ success: true });
+});
+
+// ==================== GRANULAR PERMISSIONS ENGINE (SECTION 9) ====================
+router.get('/permissions', verifyBotOrToken, requireExecutive, (req, res) => {
+  try {
+    const definitions = db.prepare('SELECT * FROM permission_definitions ORDER BY category, perm_key').all();
+    const roleGrants = db.prepare('SELECT * FROM role_permission_grants').all();
+    const userGrants = db.prepare(`
+      SELECT u.*, e.display_name, e.employee_id as emp_code
+      FROM user_permission_grants u
+      JOIN employees e ON u.employee_id = e.id
+    `).all();
+    res.json({ definitions, roleGrants, userGrants });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put('/permissions/role', verifyToken, requireExecutive, (req, res) => {
+  const { roleName, permKey, granted } = req.body || {};
+  if (!roleName || !permKey) return res.status(400).json({ error: 'roleName and permKey required' });
+  db.prepare(`
+    INSERT INTO role_permission_grants (role_name, perm_key, granted) VALUES (?, ?, ?)
+    ON CONFLICT(role_name, perm_key) DO UPDATE SET granted = excluded.granted
+  `).run(roleName, permKey, granted ? 1 : 0);
+  logAudit({ actionType: 'ROLE_PERMISSION_UPDATED', actorId: req.employee?.id, actorName: req.employee?.display_name || 'Executive', relatedRecordId: `${roleName}:${permKey}`, newValue: Boolean(granted), source: 'website' });
+  res.json({ success: true });
+});
+
+router.put('/permissions/user', verifyToken, requireExecutive, (req, res) => {
+  const { employeeId, permKey, granted } = req.body || {};
+  if (!employeeId || !permKey) return res.status(400).json({ error: 'employeeId and permKey required' });
+  db.prepare(`
+    INSERT INTO user_permission_grants (employee_id, perm_key, granted) VALUES (?, ?, ?)
+    ON CONFLICT(employee_id, perm_key) DO UPDATE SET granted = excluded.granted
+  `).run(Number(employeeId), permKey, granted ? 1 : 0);
+  logAudit({ actionType: 'USER_PERMISSION_UPDATED', actorId: req.employee?.id, actorName: req.employee?.display_name || 'Executive', targetEmployeeId: Number(employeeId), relatedRecordId: permKey, newValue: Boolean(granted), source: 'website' });
+  res.json({ success: true });
+});
+
 module.exports = router;

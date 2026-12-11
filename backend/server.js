@@ -22,6 +22,8 @@ const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
+const session = require('express-session');
+const jwt = require('jsonwebtoken');
 
 const db = require('./database');
 const { initWebSocket } = require('./services/realtime');
@@ -52,6 +54,35 @@ app.use('/api/auth/login', authLimiter);
 app.use('/api/auth/exchange-code', authLimiter);
 app.use('/api/auth/setup-director', authLimiter);
 
+// Session support for Director Vault
+app.use(session({
+  secret: process.env.SESSION_SECRET || 'dev-session-secret-change-me',
+  resave: false,
+  saveUninitialized: false,
+  cookie: {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax',
+    maxAge: 7 * 24 * 60 * 60 * 1000
+  }
+}));
+
+// Bridge: verify JWT and populate req.session.user for Director Vault routes
+app.use('/api/director-vault', (req, res, next) => {
+  const auth = req.headers.authorization;
+  if (auth && auth.startsWith('Bearer ')) {
+    try {
+      const token = auth.split(' ')[1];
+      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      const user = db.prepare('SELECT id, discord_id, discord_username FROM users WHERE id = ?').get(decoded.userId);
+      if (user) {
+        req.session.user = { discordId: user.discord_id, username: user.discord_username };
+      }
+    } catch {}
+  }
+  next();
+});
+
 // Routes
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/employees', require('./routes/employees'));
@@ -69,7 +100,12 @@ app.use('/api/fleet', require('./routes/fleet'));
 app.use('/api/operations', require('./routes/operations'));
 app.use('/api/executive', require('./routes/executive'));
 app.use('/api/announcements', require('./routes/announcements'));
+app.use('/api/ai', require('./routes/ai'));
 app.use('/api/roles', require('./routes/roles'));
+app.use('/api/tickets', require('./routes/tickets'));
+app.use('/api/voice', require('./routes/voice'));
+app.use('/api/bot', require('./routes/botControl'));
+app.use('/api/director-vault', require('./directorVault')(db));
 
 // Public department overview endpoint (non-sensitive aggregated info only)
 app.get('/api/public/overview', (req, res) => {
@@ -100,6 +136,21 @@ app.get('/api/public/cms/content/:key', (req, res) => {
     const content = db.prepare(`SELECT content_key, content_value, content_type, section, is_published FROM website_content WHERE content_key = ? AND is_published = 1`).get(req.params.key);
     if (!content) return res.status(404).json({ error: 'Content not found or not published' });
     res.json(content);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Public CMS bundle (published homepage/about/leadership/FAQs/resources)
+app.get('/api/public/cms/bundle', (req, res) => {
+  try {
+    const rows = db.prepare(`SELECT content_key, content_value, section FROM website_content WHERE is_published = 1`).all();
+    const content = {};
+    for (const r of rows) content[r.content_key] = r.content_value;
+    const leadership = db.prepare(`SELECT card_id, name, position, division_code, tier, discord_handle, avatar_url, bio FROM leadership_cards WHERE is_published = 1 ORDER BY sort_order ASC, id ASC`).all();
+    const faqs = db.prepare(`SELECT faq_id, question, answer, category FROM faq_items WHERE is_published = 1 ORDER BY sort_order ASC, id ASC`).all();
+    const resources = db.prepare(`SELECT resource_id, title, category, description, content, external_url FROM public_resources WHERE is_published = 1 ORDER BY id ASC`).all();
+    res.json({ content, leadership, faqs, resources });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Activity, Bell, Building2, Calendar, ClipboardList, Clock, Construction,
   Edit, FileText, FolderLock, GraduationCap, LayoutDashboard, LogOut, Menu, Moon,
-  PieChart, Settings, Shield, Sun, Truck, User, Users, X, BarChart3, Megaphone
+  PieChart, Settings, Shield, Sun, Truck, User, Users, X, BarChart3, Megaphone, Key
 } from 'lucide-react';
 import { api, API_URL, consumeDiscordOAuthState, formatDateTime, getDiscordAvatarUrl, getRedirectUri, type AuthState } from './lib/api';
 import { type PublicPageKey, PublicPortal } from './pages/PublicPortal';
@@ -10,8 +10,9 @@ import { EmployeePortal, type EmployeeTab } from './pages/EmployeePortal';
 import { ManagementPortal, type ManagementTab } from './pages/ManagementPortal';
 import { OOSVault } from './pages/OOSVault';
 import { ExecutivePortal, type ExecutiveTab } from './pages/ExecutivePortal';
+import { DirectorVault } from './pages/DirectorVault';
 
-type PortalTab = EmployeeTab | ManagementTab | ExecutiveTab | 'oos_portal';
+type PortalTab = EmployeeTab | ManagementTab | ExecutiveTab | 'oos_portal' | 'director_vault';
 
 export default function App() {
   const [darkMode, setDarkMode] = useState<boolean>(() => localStorage.getItem('lkdot_theme') === 'dark');
@@ -25,10 +26,18 @@ export default function App() {
   const authCallbackHandled = useRef(false);
   const [failedDiscordAvatarUrl, setFailedDiscordAvatarUrl] = useState<string | null>(null);
   const discordAvatarUrl = getDiscordAvatarUrl(auth?.user);
-  const [notifications, setNotifications] = useState<any[]>([]);
-  const [notifOpen, setNotifOpen] = useState(false);
-  const [refreshSignal, setRefreshSignal] = useState(0);
-  const [globalQuery, setGlobalQuery] = useState('');
+const [notifications, setNotifications] = useState<any[]>([]);
+const [notifOpen, setNotifOpen] = useState(false);
+const [refreshSignal, setRefreshSignal] = useState(0);
+const [globalQuery, setGlobalQuery] = useState('');
+const [vaultStatus, setVaultStatus] = useState<{ linked: boolean; isLinkedDirector: boolean } | null>(null);
+
+async function loadVaultStatus() {
+  try {
+    const res = await api.get('/api/director-vault/status');
+    setVaultStatus(res.data);
+  } catch {}
+}
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -105,7 +114,10 @@ export default function App() {
       setPublicPage('login');
     } else if (savedToken) {
       refreshAuth().then(() => {
-        if (localStorage.getItem('token')) setMode('portal');
+        if (localStorage.getItem('token')) {
+          setMode('portal');
+          loadVaultStatus();
+        }
       });
     }
   }, []);
@@ -365,6 +377,14 @@ export default function App() {
                       <item.icon size={14} /> {item.label}
                     </button>
                   ))}
+                  {vaultStatus?.isLinkedDirector && (
+                    <button
+                      onClick={() => { setPortalTab('director_vault'); setSidebarOpen(false); }}
+                      className="w-full flex items-center gap-2 px-2 py-1.5 rounded font-medium transition bg-slate-700 text-white font-semibold"
+                    >
+                      <Key size={14} /> Director Vault
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -479,6 +499,9 @@ export default function App() {
             {isExecTab && p?.isExecutive && (
               <ExecutivePortal tab={portalTab as ExecutiveTab} auth={auth} refreshSignal={refreshSignal} />
             )}
+            {portalTab === 'director_vault' && vaultStatus?.isLinkedDirector && (
+              <DirectorVault tab="status" auth={auth} refreshSignal={refreshSignal} />
+            )}
           </main>
         </div>
       </div>
@@ -516,14 +539,16 @@ export default function App() {
           </div>
 
           <nav className="hidden md:flex items-center gap-6 text-xs font-bold uppercase tracking-wider">
-            {([
-              ['home', 'Home'],
-              ['about', 'About'],
-              ['divisions', 'Divisions'],
-              ['announcements', 'Announcements'],
-              ['roadwork', 'Roadwork'],
-              ['recruitment', 'Recruitment']
-            ] as Array<[PublicPageKey, string]>).map(([k, label]) => (
+{([
+  ['home', 'Home'],
+  ['about', 'About'],
+  ['divisions', 'Divisions'],
+  ['announcements', 'Announcements'],
+  ['roadwork', 'Roadwork'],
+  ['recruitment', 'Recruitment'],
+  ['handbook', 'Handbook'],
+  ['contact', 'Contact']
+] as Array<[PublicPageKey, string]>).map(([k, label]) => (
               <button
                 key={k}
                 onClick={() => setPublicPage(k)}

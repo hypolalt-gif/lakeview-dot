@@ -336,6 +336,140 @@ function seedDefaults(db) {
   for (const ct of certs) {
     insertCert.run(ct.code, ct.name, ct.desc, ct.div, ct.req);
   }
+
+  // 8. Extended Website CMS Content Keys (Navy/Gold LKDOT Branding)
+  const extraContent = [
+    { key: 'home.hero.tagline', value: 'Keeping Lakeview Moving', type: 'text', section: 'home' },
+    { key: 'home.mission', value: 'To keep Lakeview City roadways safe, accessible, and properly maintained through disciplined traffic management, rapid roadside recovery, and transparent public service.', type: 'text', section: 'home' },
+    { key: 'about.vision', value: 'A modern municipal transportation department powered by well-trained operators, proactive infrastructure planning, and accountable leadership.', type: 'text', section: 'about' },
+    { key: 'about.values', value: 'Safety First • Professionalism • Accountability • Teamwork • Public Service', type: 'text', section: 'about' },
+    { key: 'about.history', value: 'Established to serve Lakeview City Roleplay, LKDOT coordinates roadway operations, heavy recovery, field training, and citywide construction.', type: 'text', section: 'about' },
+    { key: 'contact.info', value: 'Reach Department Command through the official Lakeview DOT Discord server or submit a support ticket directly in Discord.', type: 'text', section: 'contact' },
+    { key: 'handbook.title', value: 'Employee Handbook', type: 'text', section: 'handbook', desc: 'Handbook page title' },
+    { key: 'handbook.mission', value: 'The Lakeview City Department of Transportation is dedicated to maintaining safe, reliable infrastructure, responding professionally to traffic incidents, and supporting our operators with clear standards and modern operational tooling.', type: 'text', section: 'handbook', desc: 'Handbook mission statement' },
+    { key: 'handbook.expected_conduct', value: 'All operators are expected to: (1) Follow the chain of command. (2) Treat colleagues and the public with respect. (3) Maintain accurate logs and reports. (4) Respond promptly to dispatches and assignments. (5) Report misconduct through proper OOS channels.', type: 'text', section: 'handbook', desc: 'Expected conduct standards' },
+    { key: 'handbook.training', value: 'All new operators must complete the Field Training Bureau (FTO) program. Training covers radio procedures, traffic control, equipment operation, and incident reporting. Certification is required before independent field duties.', type: 'text', section: 'handbook', desc: 'Training requirements' },
+    { key: 'handbook.leave', value: 'Leave of Absence (LOA) requests must be submitted through the Employee Portal at least 7 days in advance for planned leave. Emergency leave requires immediate notification to your division supervisor.', type: 'text', section: 'handbook', desc: 'Leave policy' },
+    { key: 'footer.text', value: 'Lakeview City Department of Transportation — Official Department Portal • Keeping Lakeview Moving', type: 'text', section: 'footer' }
+  ];
+  for (const ec of extraContent) {
+    insertContent.run(ec.key, ec.value, ec.type, ec.section);
+  }
+
+  // 9. Ticket Categories (8 configurable categories per Section 25.1)
+  const ticketCats = [
+    { code: 'general', name: 'General Support', desc: 'General questions and operator assistance from Supervisory staff.', btn: 'dot_general_btn', color: '#1e3a5f', pri: 'Normal', oos: 0, order: 1 },
+    { code: 'management', name: 'Management Support', desc: 'Management-level inquiries, staffing, and department operations.', btn: 'dot_mgmt_btn', color: '#b45309', pri: 'Normal', oos: 0, order: 2 },
+    { code: 'personnel', name: 'Personnel Support', desc: 'Rank, division transfers, callsign, and employment record assistance.', btn: 'dot_personnel_btn', color: '#2563eb', pri: 'Normal', oos: 0, order: 3 },
+    { code: 'training', name: 'Training Support', desc: 'Field Training Bureau scheduling, ride-alongs, and certifications.', btn: 'dot_training_btn', color: '#0891b2', pri: 'Normal', oos: 0, order: 4 },
+    { code: 'recruitment', name: 'Recruitment Support', desc: 'Application questions, interview scheduling, and onboarding.', btn: 'dot_recruitment_btn', color: '#16a34a', pri: 'Normal', oos: 0, order: 5 },
+    { code: 'website', name: 'Website Support', desc: 'Portal login, Discord linking, and website bug reports.', btn: 'dot_website_btn', color: '#475569', pri: 'Normal', oos: 0, order: 6 },
+    { code: 'technical', name: 'Technical Support', desc: 'Bot commands, voice TTS, or system technical incidents.', btn: 'dot_technical_btn', color: '#d97706', pri: 'High', oos: 0, order: 7 },
+    { code: 'oos', name: 'OOS Support', desc: 'Confidential Office of Standards inquiries (restricted to authorized personnel).', btn: 'dot_oos_btn', color: '#7c3aed', pri: 'High', oos: 1, order: 8 }
+  ];
+  const standardFields = JSON.stringify([
+    { id: 'roblox_user', label: 'Roblox Username', required: true },
+    { id: 'roblox_id', label: 'Roblox ID / Profile Link', required: true },
+    { id: 'dot_badge', label: 'DOT Badge / CDL Number', required: true },
+    { id: 'issue_desc', label: 'Issue Description', required: true }
+  ]);
+  const insertTicketCat = db.prepare(`
+    INSERT OR IGNORE INTO ticket_categories (code, name, description, button_id, embed_color, default_priority, form_fields_json, restricted_to_oos, sort_order)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  for (const tc of ticketCats) {
+    insertTicketCat.run(tc.code, tc.name, tc.desc, tc.btn, tc.color, tc.pri, standardFields, tc.oos, tc.order);
+  }
+
+  // 10. Automation Engine Jobs (Section 26)
+  const autoJobs = [
+    { key: 'welcome_onboarding', name: 'Member Welcome Automation', cat: 'welcome', desc: 'Welcomes new Discord members and logs onboarding events.', interval: 0 },
+    { key: 'leave_notices', name: 'Member Leave Notifications', cat: 'leave', desc: 'Posts departure logs to configured Discord leave channel.', interval: 0 },
+    { key: 'announcement_sync', name: 'Announcement & Voice Broadcast Sync', cat: 'announcements', desc: 'Dispatches published announcements to Discord & voice queue.', interval: 5 },
+    { key: 'training_reminders', name: 'Training Session Reminders', cat: 'training', desc: 'Sends reminders for upcoming FTO sessions and schedules.', interval: 30 },
+    { key: 'ticket_stale_check', name: 'Stale Ticket Inactivity Monitor', cat: 'tickets', desc: 'Detects unanswered open tickets and notifies staff.', interval: 60 },
+    { key: 'sync_retry_queue', name: 'Discord Sync Retry Processor', cat: 'sync', desc: 'Retries failed website-to-bot synchronization tasks.', interval: 1 },
+    { key: 'voice_announcements_scheduler', name: 'Automated Voice Announcement Scheduler', cat: 'voice', desc: 'Triggers scheduled TTS briefings into configured voice channel.', interval: 5 }
+  ];
+  const insertJob = db.prepare(`
+    INSERT OR IGNORE INTO automation_jobs (job_key, name, category, description, enabled, interval_minutes, last_status)
+    VALUES (?, ?, ?, ?, 1, ?, 'idle')
+  `);
+  for (const j of autoJobs) {
+    insertJob.run(j.key, j.name, j.cat, j.desc, j.interval);
+  }
+
+  // 11. Granular Permissions Registry (Section 9)
+  const perms = [
+    ['oos.access', 'OOS', 'Access internal OOS Vault workspace'],
+    ['oos.executive.override', 'OOS', 'Executive oversight override without ordinary OOS membership'],
+    ['oos.investigations.view', 'OOS', 'View OOS investigation cases'],
+    ['oos.investigations.create', 'OOS', 'Create OOS investigation cases'],
+    ['oos.investigations.edit', 'OOS', 'Update OOS investigation cases'],
+    ['oos.investigations.assign', 'OOS', 'Assign OOS investigators to cases'],
+    ['oos.evidence.view', 'OOS', 'View forensic evidence metadata'],
+    ['oos.evidence.upload', 'OOS', 'Upload forensic evidence files'],
+    ['oos.evidence.download', 'OOS', 'Download restricted forensic evidence files'],
+    ['oos.personnel.view', 'OOS', 'View internal OOS personnel records'],
+    ['oos.personnel.edit', 'OOS', 'Edit OOS personnel notes & assessments'],
+    ['oos.training.view', 'OOS', 'View OOS training and simulations'],
+    ['oos.training.manage', 'OOS', 'Manage OOS training scenarios and evaluations'],
+    ['oos.operations.view', 'OOS', 'View OOS operations tasks & reports'],
+    ['oos.operations.manage', 'OOS', 'Manage OOS operations tasks & reports'],
+    ['oos.communications.view', 'OOS', 'View OOS internal communications'],
+    ['oos.communications.manage', 'OOS', 'Publish OOS internal communications'],
+    ['oos.executive.view', 'OOS', 'View Executive Oversight console'],
+    ['oos.executive.manage', 'OOS', 'Perform Executive Oversight actions'],
+    ['website.cms.view', 'CMS', 'View Executive Website CMS drafts & revisions'],
+    ['website.cms.edit', 'CMS', 'Edit, publish, and restore Website CMS content'],
+    ['personnel.manage', 'Management', 'Create and edit department personnel records'],
+    ['personnel.promote', 'Management', 'Promote or demote personnel ranks'],
+    ['personnel.transfer', 'Management', 'Transfer personnel between divisions'],
+    ['training.manage', 'Training', 'Manage FTO trainees, sessions, and certifications'],
+    ['announcements.manage', 'Communications', 'Create, edit, publish, and sync announcements'],
+    ['applications.review', 'Management', 'Review and decide recruitment applications'],
+    ['system.configure', 'Executive', 'Configure Discord IDs, bot settings, and policies'],
+    ['audit.view', 'Executive', 'View immutable system audit logs']
+  ];
+  const insertPerm = db.prepare(`INSERT OR IGNORE INTO permission_definitions (perm_key, category, description) VALUES (?, ?, ?)`);
+  for (const [k, c, d] of perms) {
+    insertPerm.run(k, c, d);
+  }
+
+  // 12. Leadership Cards, FAQs & Public Resources (CMS-managed)
+  const leadership = [
+    { id: 'LDR-DIR', name: 'hypol17', pos: 'Director', div: 'HOD', tier: 'Executive', handle: 'hypol17', bio: 'Department Director and primary administrator of the Lakeview City Department of Transportation.', order: 1 },
+    { id: 'LDR-TRM', name: 'Liam', pos: 'Trial Manager', div: 'HOD', tier: 'Management', handle: 'Liam', bio: 'Assists with departmental operations, personnel oversight, and recruitment.', order: 2 },
+    { id: 'LDR-FSV', name: 'Maxx', pos: 'Field Supervisory', div: 'HOD', tier: 'Supervisory', handle: 'Maxx', bio: 'Coordinates field operations, division readiness, and on-duty supervision.', order: 3 }
+  ];
+  const insertLeader = db.prepare(`
+    INSERT OR IGNORE INTO leadership_cards (card_id, name, position, division_code, tier, discord_handle, bio, sort_order)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  for (const l of leadership) {
+    insertLeader.run(l.id, l.name, l.pos, l.div, l.tier, l.handle, l.bio, l.order);
+  }
+
+  const faqs = [
+    { id: 'FAQ-1', q: 'How do I join Lakeview City Department of Transportation?', a: 'Visit the Recruitment page to submit an application or join our Discord server to check open Cadet orientations.', cat: 'Recruitment', order: 1 },
+    { id: 'FAQ-2', q: 'How do I clock in for a shift?', a: 'Once your account is active and eligible, you can clock in via the Employee Portal or using /clockin in Discord.', cat: 'Operations', order: 2 },
+    { id: 'FAQ-3', q: 'How do I file a complaint or report an issue?', a: 'Use the File / Track Complaint button on the public portal or open a support ticket in Discord.', cat: 'Standards', order: 3 },
+    { id: 'FAQ-4', q: 'How do divisions work in LKDOT?', a: 'LKDOT operates specialized divisions including HOD, FTO, COD, CCD, and the confidential Office of Standards (OOS).', cat: 'Divisions', order: 4 }
+  ];
+  const insertFaq = db.prepare(`INSERT OR IGNORE INTO faq_items (faq_id, question, answer, category, sort_order) VALUES (?, ?, ?, ?, ?)`);
+  for (const f of faqs) {
+    insertFaq.run(f.id, f.q, f.a, f.cat, f.order);
+  }
+
+  const resources = [
+    { id: 'RES-HANDBOOK', title: 'LKDOT Standard Operating Handbook', cat: 'Handbook', desc: 'Core roadway safety, uniform, radio etiquette, and tow response standards.', content: '1. Always deploy warning cones and hazard beacons before exiting your unit on active roadways.\n2. Maintain professional communications on all dispatch frequencies.\n3. Follow Field Training Officer instructions during probationary ride-alongs.' },
+    { id: 'RES-RULES', title: 'Department Rules & Code of Conduct', cat: 'Rules & Regulations', desc: 'Professional conduct, chain of command, and attendance policy expectations.', content: 'All LKDOT personnel must uphold public trust, maintain accurate duty logs, and respect the supervisory chain of command.' },
+    { id: 'RES-TRAINING', title: 'Field Training Bureau Guide', cat: 'Training Information', desc: 'Overview of Probationary Cadet onboarding, orientation, and Junior Operator promotion path.', content: 'Cadets complete orientation, pass safety evaluations, and finish supervised ride-alongs before promotion to Junior Operator.' }
+  ];
+  const insertRes = db.prepare(`INSERT OR IGNORE INTO public_resources (resource_id, title, category, description, content) VALUES (?, ?, ?, ?, ?)`);
+  for (const r of resources) {
+    insertRes.run(r.id, r.title, r.cat, r.desc, r.content);
+  }
 }
 
 module.exports = { seedDefaults };
