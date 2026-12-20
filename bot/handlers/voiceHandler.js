@@ -95,10 +95,32 @@ async function synthesizeToFile(text, { voiceName = '', speechRate = 0 } = {}) {
     }
   }
 
-  // 4. Optional Google TTS fallback (only if enabled)
+   // 4. Optional Google TTS fallback (download and convert to WAV)
   if (providerPref === 'google' || process.env.ALLOW_GOOGLE_TTS_FALLBACK === 'true') {
-    const audioUrl = googleTTS.getAudioUrl(text.slice(0, 200), { lang: 'en', slow: false, host: 'https://translate.google.com' });
-    return { audioUrl, provider: 'google-tts' };
+    const audioUrl = googleTTS.getAudioUrl(text.slice(0, 200), {
+      lang: 'en',
+      slow: false,
+      host: 'https://translate.google.com'
+    });
+
+    const ffmpegPath = require('ffmpeg-static');
+    if (!ffmpegPath) throw new Error('ffmpeg-static binary not available.');
+
+    await execFileAsync(ffmpegPath, [
+      '-y',
+      '-i', audioUrl,
+      '-ar', '48000',
+      '-ac', '2',
+      '-c:a', 'pcm_s16le',
+      outFile
+    ], { timeout: 30000 });
+
+    if (fs.existsSync(outFile) && fs.statSync(outFile).size > 44) {
+      return { filePath: outFile, provider: 'google-tts' };
+    }
+
+    throw new Error('Google TTS audio conversion failed.');
+  }
   }
 
   throw new Error('No local TTS engine succeeded (configure PIPER_BIN/PIPER_MODEL or Windows SAPI / espeak-ng).');
