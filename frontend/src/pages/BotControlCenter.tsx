@@ -3,7 +3,7 @@ import {
   Activity, Bot, Pause, Play, Power, Radio, RefreshCw,
   Send, Settings, Square, Terminal, Volume2
 } from 'lucide-react';
-import { api, AuthState, formatDateTime } from '../lib/api';
+import { api, type AuthState, formatDateTime } from '../lib/api';
 import { AlertBanner, LoadingBlock, StatCard, StatusBadge } from '../components/UI';
 
 export function BotControlCenter({ auth, refreshSignal }: { auth: AuthState; refreshSignal: number }) {

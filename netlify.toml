@@ -1,0 +1,12 @@
+# The deployable site is the Vite + React + TypeScript app in frontend/.
+# backend/ (Express + SQLite) and bot/ (Discord bot) are long-running services
+# that are hosted separately and are not part of this build.
+[build]
+  base = "frontend"
+  # Install from the lockfile first (dev dependencies include tsc and vite)
+  command = "npm ci --include=dev && npm run build"
+  publish = "dist"
+
+[build.environment]
+  # Vite 8 requires Node ^20.19.0 or >=22.12.0
+  NODE_VERSION = "22"
