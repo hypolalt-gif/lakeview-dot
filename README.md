@@ -276,3 +276,4 @@ database file private.
   bot permissions.
 - Database is locked — stop duplicate backend/bot instances and run only one
   backend process against the SQLite file.
+  Current production website: https://lakeview-dot.netlify.app/
