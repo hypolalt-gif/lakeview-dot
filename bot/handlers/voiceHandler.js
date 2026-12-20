@@ -124,7 +124,6 @@ async function synthesizeToFile(text, { voiceName = '', speechRate = 0 } = {}) {
   }
 
   throw new Error('No local TTS engine succeeded (configure PIPER_BIN/PIPER_MODEL or Windows SAPI / espeak-ng).');
-}
 
 async function ensureConnection(voiceChannel) {
   await sodium.ready;
