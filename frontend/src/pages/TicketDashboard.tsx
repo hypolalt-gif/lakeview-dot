@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle, CheckCircle2, Download, FileText, Filter, MessageSquare,
-  RefreshCw, Search, Shield, Tag, Ticket, UserCheck
+  RefreshCw, Search, Shield, Ticket, UserCheck
 } from 'lucide-react';
-import { api, API_URL, AuthState, formatDateTime } from '../lib/api';
+import { api, API_URL, type AuthState, formatDateTime } from '../lib/api';
 import { AlertBanner, LoadingBlock, Modal, SimpleBarChart, StatCard, StatusBadge } from '../components/UI';
 
 export function TicketDashboard({ auth, refreshSignal }: { auth: AuthState; refreshSignal: number }) {
